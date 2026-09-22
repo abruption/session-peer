@@ -142,16 +142,25 @@ class ControlAdmission:
         return value
 
     def active(self, account):
+        return self.active_status(account) == 'active'
+
+    def active_status(self, account):
+        """Fixed diagnostic categories; preserve fail-closed authorization."""
         try:
             state = self.state()
             device = state['devices'][account['devicePrincipal']]
             receiver = state['devices'][account['receiverPrincipal']]
-            return (device['revoked'] is False and receiver['revoked'] is False
+            valid = (device['revoked'] is False and receiver['revoked'] is False
                     and device['userId'] == receiver['userId'] == account['userId']
                     and device['keyFingerprint'] == account['keyFingerprint']
                     and device['generation'] == account['keyGeneration'])
+            return 'active' if valid else 'authorization_inactive'
+        except OSError:
+            return 'auth_state_io_error'
+        except (ValueError, KeyError, TypeError):
+            return 'auth_state_invalid'
         except Exception:
-            return False
+            return 'auth_check_error'
 
     def authorize(self, token, proof):
         try:

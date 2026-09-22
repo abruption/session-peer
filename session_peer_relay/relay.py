@@ -5,12 +5,47 @@ import hashlib
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 import json
+import logging
+import re
 import secrets
 import time
+import uuid
 
 from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosed
 
 from .wire import MAX_FRAME
+
+
+def correlation(ws):
+    """Only validated correlation headers, never URLs, identities or payloads."""
+    result = {}
+    headers = getattr(getattr(ws, 'request', None), 'headers', {})
+    for header, field, pattern in (
+        ('CF-Ray', 'cfRay', r'[a-fA-F0-9]{16}-[A-Z]{3}'),
+        ('X-Session-Peer-Diagnostic', 'diagnosticId',
+         r'[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}'),
+    ):
+        try:
+            value = headers.get(header, '')
+            if isinstance(value, str) and re.fullmatch(pattern, value):
+                result[field] = value
+        except Exception:
+            pass
+    return result
+
+
+def observe(event, observation, started):
+    # Diagnostics must never interrupt forwarding. No exception text or repr.
+    try:
+        logging.getLogger(__name__).warning('relay_observation %s', json.dumps({
+            'schemaVersion': 1, 'revision': 'rc2-observe-v1', 'event': event,
+            'timeMs': int(time.time()*1000),
+            'elapsedMs': round((time.monotonic()-started)*1000, 3),
+            **observation,
+        }, sort_keys=True))
+    except Exception:
+        pass
 
 
 @dataclass(frozen=True)
@@ -174,20 +209,38 @@ class Relay:
         key = account['room']
         other_role = 'client' if account['role'] == 'receiver' else 'receiver'
         slot = self.waiting.get(key)
+        started = time.monotonic()
+        observation = {
+            'connectionId': str(uuid.uuid4()), 'role': account['role'],
+            'stage': 'wait_peer', 'reason': 'peer_closed',
+            'receivedFrames': 0, 'receivedBytes': 0,
+            'sendAttempts': 0, 'sendCompletions': 0, 'sendCompletedBytes': 0,
+            **correlation(ws),
+        }
         watcher = None
         if self.control:
             async def watch_authorization():
                 while True:
                     await asyncio.sleep(1)
-                    if not self.control.active(account):
+                    status = (self.control.active_status(account)
+                              if hasattr(self.control, 'active_status') else
+                              'active' if self.control.active(account) else 'authorization_inactive')
+                    if status != 'active':
+                        observation['reason'] = status if status in {
+                            'authorization_inactive', 'auth_state_io_error',
+                            'auth_state_invalid', 'auth_check_error',
+                        } else 'auth_check_error'
                         await ws.close(1008, 'authorization_revoked')
                         return
             watcher = asyncio.create_task(watch_authorization())
         if slot is None:
-            slot = {'members': {}, 'ready': asyncio.Event()}
+            slot = {'members': {}, 'ready': asyncio.Event(), 'diagnostic_pair': str(uuid.uuid4())}
             self.waiting[key] = slot
+        observation['pairId'] = slot['diagnostic_pair']
+        observe('opened', observation, started)
         try:
             if account['role'] in slot['members']:
+                observation['reason'] = 'role_busy'
                 await ws.close(1013, 'role_busy')
                 return
             slot['members'][account['role']] = ws
@@ -200,45 +253,84 @@ class Relay:
             try:
                 await asyncio.wait({ready, closed}, timeout=60 if account['role'] == 'receiver' else 10, return_when=asyncio.FIRST_COMPLETED)
                 if not slot['ready'].is_set() or closed.done():
+                    if not closed.done() and not slot['ready'].is_set():
+                        observation['reason'] = 'peer_wait_timeout'
                     return
             finally:
                 ready.cancel()
                 closed.cancel()
                 await asyncio.gather(ready, closed, return_exceptions=True)
             other = slot['members'][other_role]
+            observation['stage'] = 'attach'
             await ws.send(json.dumps({'relayAttached': True}))
+            observe('attached', observation, started)
             forwarded_bytes = 0
+            observation['stage'] = 'forward_receive'
             async with asyncio.timeout(max(0, ws.lab_expiry-time.monotonic())):
                 async for data in ws:
                     if not isinstance(data, bytes):
+                        observation['reason'] = 'invalid_frame'
                         await ws.close(1008, 'binary_only')
                         break
-                    self.bytes += len(data)
+                    observation['receivedFrames'] += 1
+                    observation['receivedBytes'] += len(data)
+                    observation.setdefault('firstReceiveMs', round((time.monotonic()-started)*1000, 3))
                     forwarded_bytes += len(data)
-                    self.forwarded_frames += 1
                     if forwarded_bytes > self.limits.connection_byte_budget:
+                        observation['reason'] = 'byte_budget'
                         self.counters['byteBudgetClosed'] += 1
                         await ws.close(1013, 'byte_budget')
                         break
                     if self.capture is not None:
                         self.capture.append(data)
+                    observation['stage'] = 'forward_send'
+                    observation['sendAttempts'] += 1
+                    observation.setdefault('firstSendAttemptMs', round((time.monotonic()-started)*1000, 3))
                     await asyncio.wait_for(other.send(data), 2)
-        except Exception:
-            # No request headers, tokens, body or endpoint fingerprints in logs.
-            pass
+                    self.bytes += len(data)
+                    self.forwarded_frames += 1
+                    observation['sendCompletions'] += 1
+                    observation['sendCompletedBytes'] += len(data)
+                    observation.setdefault('firstSendCompletionMs', round((time.monotonic()-started)*1000, 3))
+                    observation['stage'] = 'forward_receive'
+        except asyncio.CancelledError:
+            observation['reason'] = 'cancelled'
+            raise
+        except Exception as exc:
+            if observation['reason'] == 'peer_closed':
+                observation['reason'] = (
+                    'session_expired' if isinstance(exc, TimeoutError) and time.monotonic() >= ws.lab_expiry else
+                    'forward_timeout' if isinstance(exc, TimeoutError) and observation['stage'] == 'forward_send' else
+                    'timeout' if isinstance(exc, TimeoutError) else
+                    'connection_closed' if isinstance(exc, ConnectionClosed) else
+                    'io_error' if isinstance(exc, OSError) else 'internal_error')
+            if isinstance(exc, ConnectionClosed):
+                for field, close in [('receivedCloseCode', exc.rcvd), ('sentCloseCode', exc.sent)]:
+                    if close is not None and type(close.code) is int:
+                        observation[field] = close.code
         finally:
-            if watcher:
-                watcher.cancel()
-                await asyncio.gather(watcher, return_exceptions=True)
-            self.connections.discard(ws)
-            if slot['members'].get(account['role']) is ws:
-                slot['members'].pop(account['role'], None)
-                if self.waiting.get(key) is slot:
-                    self.waiting.pop(key, None)
-                other = slot['members'].get(other_role)
-                if other:
-                    await other.close(1001, 'peer_closed')
-            await ws.close()
+            try:
+                if watcher:
+                    watcher.cancel()
+                    await asyncio.gather(watcher, return_exceptions=True)
+                self.connections.discard(ws)
+                if slot['members'].get(account['role']) is ws:
+                    slot['members'].pop(account['role'], None)
+                    if self.waiting.get(key) is slot:
+                        self.waiting.pop(key, None)
+                    other = slot['members'].get(other_role)
+                    if other:
+                        await other.close(1001, 'peer_closed')
+                await ws.close()
+            except BaseException as exc:
+                observation['cleanupError'] = ('cancelled' if isinstance(exc, asyncio.CancelledError)
+                                               else 'close_failed')
+                raise
+            finally:
+                code = getattr(ws, 'close_code', None)
+                if type(code) is int:
+                    observation['closeCode'] = code
+                observe('closed', observation, started)
 
     async def start(self, host, port):
         return await serve(self.handler, host, port, process_request=self.process_request,
