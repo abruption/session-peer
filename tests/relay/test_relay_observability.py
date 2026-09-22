@@ -1,12 +1,20 @@
 """Payload-free relay diagnostics; no credentials or external endpoints."""
 import asyncio
 import json
+import os
+import sys
 import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from websockets.datastructures import Headers
+if sys.version_info < (3, 11) or os.name != 'posix':
+    raise unittest.SkipTest('optional relay requires Unix Python 3.11+')
+try:
+    from websockets.datastructures import Headers
+    import cryptography
+except ImportError:
+    raise unittest.SkipTest('optional relay dependencies not installed')
 from session_peer_relay.auth import ControlAdmission, AdmissionDenied
 from session_peer_relay.relay import Relay, correlation, observe
 
