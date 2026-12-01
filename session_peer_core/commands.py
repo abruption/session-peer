@@ -1,4 +1,8 @@
 def cmd_list(args: argparse.Namespace) -> int:
+    if getattr(args, "paired", False):
+        optional_relay()  # Existing sanitized optional-runtime guidance.
+        from session_peer_relay.paired_discovery import invoke
+        return invoke(args)
     if getattr(args, "device", None) and getattr(args, "with_target_generation", False):
         raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
     if getattr(args, "device", None):

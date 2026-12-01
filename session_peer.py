@@ -6318,6 +6318,10 @@ def render_listing(payload: dict, where: str, selected: str | None) -> str:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    if getattr(args, "paired", False):
+        optional_relay()  # Existing sanitized optional-runtime guidance.
+        from session_peer_relay.paired_discovery import invoke
+        return invoke(args)
     if getattr(args, "device", None) and getattr(args, "with_target_generation", False):
         raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
     if getattr(args, "device", None):
@@ -12491,6 +12495,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(listing)
     listing.add_argument("--agent", choices=AGENTS.names(), default=None,
                          help="filter by agent (default: all registered adapters)")
+    listing.add_argument("--paired", action="store_true", help="bounded paired-only discovery; requires explicit existing --device-state")
     listing.add_argument("--preset", action=PresetSingleUseAction, metavar="NAME", help="use one saved local or SSH route, not a saved receiver")
     home_help = ("select one Codex home on the destination (default: CODEX_HOME or ~/.codex); "
                  "set explicitly for Orca/multiple homes")
@@ -12806,6 +12811,20 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
+    if getattr(args, "paired", False):
+        if sum(value == "--device-state" or value.startswith("--device-state=") for value in raw_argv) != 1:
+            parser.error("--paired requires exactly one --device-state")
+        if not getattr(args, "device_state", None):
+            parser.error("--paired requires explicit existing --device-state")
+        if preset_explicit_options(parser) & {
+                "--device", "--host", "--preset", "--all", "--codex-home", "--codex-bin",
+                "--antigravity-home", "--with-target-generation", "--ssh-opt", "--ssh-config",
+                "--trust-ssh-config", "--relay-login"} or any(getattr(args, key, None) for key in (
+                "device", "host", "preset", "all", "codex_home", "codex_bin",
+                "antigravity_home", "with_target_generation", "ssh_opt", "ssh_config",
+                "trust_ssh_config", "relay_login")):
+            parser.error("--paired conflicts with local, SSH, single-device and login options")
+        args.no_update_notice = True
     if getattr(args, "preset", None) is not None:
         args._preset_explicit_options = sorted(preset_explicit_options(parser))
     output_format = getattr(args, "output_format", None)
