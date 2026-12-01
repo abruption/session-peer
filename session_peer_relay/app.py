@@ -14,6 +14,7 @@ from .store import Store, Rejected
 from .wire import Secure, Tcp, relay_stream, direct_address
 from .native import Policy, Native
 from .rotation import remote_prepare, remote_commit, remote_status
+from .endpoint_observation import emit as observe_endpoint, error_category
 
 
 class Receiver:
@@ -111,6 +112,7 @@ class Receiver:
         return self.store.finish(peer, value['id'], result)
 
     async def handle(self, raw):
+        observe_endpoint(raw, 'receiver_start')
         if len(self.connections) >= 8:
             await raw.close()
             return
@@ -125,14 +127,19 @@ class Receiver:
             # Bound unauthenticated pairing attempts per TLS connection.
             budget = 100 if channel.peer else 1
             for _ in range(budget):
+                observe_endpoint(raw, 'receiver_read')
                 request = await channel.recv()
+                observe_endpoint(raw, 'receiver_received')
                 try:
                     result = await self.dispatch(channel.peer, request)
+                    observe_endpoint(raw, 'receiver_dispatch', ok=isinstance(result, dict) and result.get('ok') is True)
                 except Rejected as exc:
+                    observe_endpoint(raw, 'receiver_dispatch', ok=False, error=error_category(exc))
                     self.rejected += 1
                     result = {'ok': False, 'status': 'refused', 'reason': str(exc),
                               'consumptionConfirmed': False, 'retryAllowed': False}
-                except Exception:
+                except Exception as exc:
+                    observe_endpoint(raw, 'receiver_dispatch', ok=False, error=error_category(exc))
                     self.rejected += 1
                     result = {'ok': False, 'status': 'unknown', 'reason': 'unknown',
                               'retryAllowed': False, 'consumptionConfirmed': False}
@@ -140,7 +147,9 @@ class Receiver:
                     result = {'ok': False, 'reason': 'result_too_large', 'retryAllowed': False,
                               'consumptionConfirmed': False}
                 await channel.send(result)
-        except Exception:
+                observe_endpoint(raw, 'receiver_reply', ok=isinstance(result, dict) and result.get('ok') is True)
+        except Exception as exc:
+            observe_endpoint(raw, 'receiver_failed', error=error_category(exc))
             self.rejected += 1
         finally:
             if watch:
@@ -148,6 +157,7 @@ class Receiver:
                 with contextlib.suppress(asyncio.CancelledError):
                     await watch
             await (channel.close() if channel is not None else raw.close())
+            observe_endpoint(raw, 'receiver_closed')
             self.connections.discard(raw)
 
     def spawn(self, raw):
@@ -257,14 +267,17 @@ async def exchange(store, peer, op, body=None, ident=None, route='auto', credent
     async def ready(kind):
         channel = await open_channel(store, record['certificate'], routes, kind, credential)
         try:
+            observe_endpoint(getattr(channel, 'raw', None), 'readiness_start')
             await channel.send(request(store, peer, 'probe'))
             response = await channel.recv()
+            observe_endpoint(getattr(channel, 'raw', None), 'readiness_ready', ok=response.get('ok') is True and response.get('device') == peer)
             if not response.get('ok') or response.get('device') != peer:
                 raise Rejected('peer_not_ready')
             if op.startswith('rotation.') and 'identity-rotation-v1' not in response.get('features', []):
                 raise Rejected('rotation_unsupported')
             return kind, channel
-        except BaseException:
+        except BaseException as exc:
+            observe_endpoint(getattr(channel, 'raw', None), 'readiness_failed', error=error_category(exc))
             await channel.close()
             raise
 
