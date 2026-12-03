@@ -1,6 +1,7 @@
 """Windows native peer-envelope regression tests; no live inbox is contacted."""
 
 import os
+import sys
 import unittest
 from unittest import mock
 
@@ -84,7 +85,8 @@ class ReplyCommand(unittest.TestCase):
         with mock.patch.object(peer, "IS_WINDOWS", True):
             line = peer._reply_from_identity(self.IDENTITY, local=True)
         self.assertTrue(line.startswith("Reply: "))
-        self.assertNotIn("python3", line)
+        self.assertIn(sys.executable, line)          # reuses this interpreter
+        self.assertFalse(line.startswith("Reply: python3 "))
         self.assertNotIn("shlex", line)
         self.assertIn(" send ", line)
         self.assertIn('--to "sender"', line)
