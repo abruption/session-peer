@@ -321,7 +321,7 @@ def wrap_message(
     return "\n".join(parts)
 
 
-def claude_peer_envelope(text: str) -> str:
+def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     """Wrap text so a Claude Code receiver can answer on its native channel.
 
     Claude Code parses ``<cross-session-message>`` back out for display and
@@ -331,7 +331,13 @@ def claude_peer_envelope(text: str) -> str:
     ``from-mode`` is restricted to ``bypass`` or ``prompting``. Only wrap when
     this process is itself a Claude session, so a reply can reach us back;
     otherwise return the text unchanged.
+
+    A send made with ``--no-reply-to`` sets ``replyable=False``: the native
+    ``from`` address is itself a reply route, so honoring the opt-out means not
+    adding the envelope (and with it no identity, since the two travel together).
     """
+    if not replyable:
+        return text
     session = own_session()
     if session is None:
         return text
@@ -489,14 +495,16 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
         return None
     script = Path(__file__).resolve()
     if IS_WINDOWS:
-        # shlex and "python3" are POSIX idioms. On Windows quote for the native
-        # shells and reuse the interpreter that is already running this script.
+        # shlex and "python3" are POSIX idioms. The documented Windows shell is
+        # PowerShell, where a quoted executable path must be introduced with the
+        # call operator (&) to run instead of being read as a string; reuse the
+        # interpreter that is already running this script.
         target_arg = str(target).replace('"', "")
         host_arg = str(host).replace('"', "")
         if script.is_file():
-            base = f'"{sys.executable}" "{script}"'
+            base = f'& "{sys.executable}" "{script}"'
         else:
-            base = f'"{sys.executable}" -m session_peer'
+            base = f'& "{sys.executable}" -m session_peer'
         route = "" if local else f'--host "{host_arg}" '
         return (f"Reply: {base} send {route}"
                 f'--to "{target_arg}" --no-reply-to')
