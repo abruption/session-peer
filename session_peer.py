@@ -2524,7 +2524,8 @@ def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=Non
 
 
 def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_session=None,
-                   expected_generation=None, effect_deadline=None, total_deadline=None) -> None:
+                   expected_generation=None, effect_deadline=None, total_deadline=None,
+                   replyable: bool = True) -> None:
     """Write one message to a session's inbox socket.
 
     On macOS and Linux the {"type":"auth",...} line the docs describe is
@@ -2550,7 +2551,7 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
-        text = claude_peer_envelope(text)
+        text = claude_peer_envelope(text, replyable=replyable)
         _post_to_pipe(socket_path, pid, text, generation_session=generation_session,
                       expected_generation=expected_generation)
         return
@@ -3058,7 +3059,7 @@ def wrap_message(
     return "\n".join(parts)
 
 
-def claude_peer_envelope(text: str) -> str:
+def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     """Wrap text so a Claude Code receiver can answer on its native channel.
 
     Claude Code parses ``<cross-session-message>`` back out for display and
@@ -3068,7 +3069,13 @@ def claude_peer_envelope(text: str) -> str:
     ``from-mode`` is restricted to ``bypass`` or ``prompting``. Only wrap when
     this process is itself a Claude session, so a reply can reach us back;
     otherwise return the text unchanged.
+
+    A send made with ``--no-reply-to`` sets ``replyable=False``: the native
+    ``from`` address is itself a reply route, so honoring the opt-out means not
+    adding the envelope (and with it no identity, since the two travel together).
     """
+    if not replyable:
+        return text
     session = own_session()
     if session is None:
         return text
@@ -3226,14 +3233,16 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
         return None
     script = Path(__file__).resolve()
     if IS_WINDOWS:
-        # shlex and "python3" are POSIX idioms. On Windows quote for the native
-        # shells and reuse the interpreter that is already running this script.
+        # shlex and "python3" are POSIX idioms. The documented Windows shell is
+        # PowerShell, where a quoted executable path must be introduced with the
+        # call operator (&) to run instead of being read as a string; reuse the
+        # interpreter that is already running this script.
         target_arg = str(target).replace('"', "")
         host_arg = str(host).replace('"', "")
         if script.is_file():
-            base = f'"{sys.executable}" "{script}"'
+            base = f'& "{sys.executable}" "{script}"'
         else:
-            base = f'"{sys.executable}" -m session_peer'
+            base = f'& "{sys.executable}" -m session_peer'
         route = "" if local else f'--host "{host_arg}" '
         return (f"Reply: {base} send {route}"
                 f'--to "{target_arg}" --no-reply-to')
@@ -5680,15 +5689,20 @@ class ClaudeAdapter(AgentAdapter):
         if expected is not None:
             require_claude_generation(session, expected)
         revalidate_claude_selection(session)
+        # --no-reply-to must survive the native envelope: the envelope's from
+        # address is itself a reply route, so an opted-out send carries none.
+        replyable = not getattr(args, "no_reply_to", False)
         if not args.dry_run:
             if expected is not None:
                 post_to_socket(session["socket"], text, pid=session["pid"],
-                               generation_session=session, expected_generation=expected)
+                               generation_session=session, expected_generation=expected,
+                               replyable=replyable)
             else:
                 if isinstance(session, ClaudeSession):
-                    post_to_socket(session["socket"], text, pid=session["pid"], generation_session=session)
+                    post_to_socket(session["socket"], text, pid=session["pid"],
+                                   generation_session=session, replyable=replyable)
                 else:
-                    post_to_socket(session["socket"], text, pid=session["pid"])
+                    post_to_socket(session["socket"], text, pid=session["pid"], replyable=replyable)
         return {"ok": True, "target": {"pid": session["pid"], "name": session["name"]},
                 "chars": len(text), "dryRun": args.dry_run,
                 **({"targetGeneration": expected} if expected is not None else {})}

@@ -56,6 +56,13 @@ class Envelope(unittest.TestCase):
             wrapped = peer.claude_peer_envelope("hello")
         self.assertIn('from-name="badname"', wrapped)
 
+    def test_no_reply_to_returns_text_unchanged(self):
+        # The envelope's from address is itself a reply route; --no-reply-to
+        # must not add one.
+        session = {"pid": 42, "name": "sender", "socket": PIPE}
+        with mock.patch.object(peer, "own_session", return_value=session):
+            self.assertEqual(peer.claude_peer_envelope("hello", replyable=False), "hello")
+
 
 class PipeSubmission(unittest.TestCase):
     TARGET = r"\\.\pipe\LOCAL\cc-msg-target"
@@ -77,6 +84,14 @@ class PipeSubmission(unittest.TestCase):
             peer.post_to_socket(self.TARGET, "hello", pid=9)
         self.assertEqual(pipe.call_args.args[2], "hello")
 
+    def test_no_reply_to_skips_the_envelope_at_the_pipe(self):
+        session = {"pid": 42, "name": "sender", "socket": PIPE}
+        with mock.patch.object(peer, "IS_WINDOWS", True), \
+             mock.patch.object(peer, "own_session", return_value=session), \
+             mock.patch.object(peer, "_post_to_pipe") as pipe:
+            peer.post_to_socket(self.TARGET, "hello", pid=9, replyable=False)
+        self.assertEqual(pipe.call_args.args[2], "hello")
+
 
 class ReplyCommand(unittest.TestCase):
     IDENTITY = {"agent": "claude", "id": "sender", "target": "sender", "host": None}
@@ -85,7 +100,8 @@ class ReplyCommand(unittest.TestCase):
         with mock.patch.object(peer, "IS_WINDOWS", True):
             line = peer._reply_from_identity(self.IDENTITY, local=True)
         self.assertTrue(line.startswith("Reply: "))
-        self.assertIn(sys.executable, line)          # reuses this interpreter
+        self.assertIn('& "', line)                    # PowerShell call operator
+        self.assertIn(sys.executable, line)           # reuses this interpreter
         self.assertFalse(line.startswith("Reply: python3 "))
         self.assertNotIn("shlex", line)
         self.assertIn(" send ", line)

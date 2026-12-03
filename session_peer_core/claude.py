@@ -534,7 +534,8 @@ def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=Non
 
 
 def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_session=None,
-                   expected_generation=None, effect_deadline=None, total_deadline=None) -> None:
+                   expected_generation=None, effect_deadline=None, total_deadline=None,
+                   replyable: bool = True) -> None:
     """Write one message to a session's inbox socket.
 
     On macOS and Linux the {"type":"auth",...} line the docs describe is
@@ -560,7 +561,7 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
-        text = claude_peer_envelope(text)
+        text = claude_peer_envelope(text, replyable=replyable)
         _post_to_pipe(socket_path, pid, text, generation_session=generation_session,
                       expected_generation=expected_generation)
         return

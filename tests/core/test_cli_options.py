@@ -52,7 +52,8 @@ class CliOptions(unittest.TestCase):
                                        '--output-format','json',*inputs)
                 self.assertEqual(code,0)
                 self.assertTrue(json.loads(out)['ok'])
-                post.assert_called_once_with('/test.sock',peer.peer_delivery_message(text, 'claude'),pid=42)
+                post.assert_called_once_with('/test.sock',peer.peer_delivery_message(text, 'claude'),
+                                             pid=42,replyable=False)
 
     def test_codex_named_message_is_text_not_json_input(self):
         payload={'ok':True,'dryRun':False,'target':{'agent':'codex','id':THREAD},
