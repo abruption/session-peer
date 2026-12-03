@@ -148,9 +148,11 @@ class ClaudeAdapter(AgentAdapter):
         if expected is not None:
             require_claude_generation(session, expected)
         revalidate_claude_selection(session)
-        # --no-reply-to must survive the native envelope: the envelope's from
-        # address is itself a reply route, so an opted-out send carries none.
-        replyable = not getattr(args, "no_reply_to", False)
+        # SSH has already framed the sender's message. A receiver-side
+        # environment must never supply a second, unrelated sender identity.
+        replyable = (getattr(args, "b64", None) is None
+                     and not getattr(args, "no_from", False)
+                     and not getattr(args, "no_reply_to", False))
         if not args.dry_run:
             if expected is not None:
                 post_to_socket(session["socket"], text, pid=session["pid"],

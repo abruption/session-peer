@@ -2527,7 +2527,7 @@ def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=Non
 
 def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_session=None,
                    expected_generation=None, effect_deadline=None, total_deadline=None,
-                   replyable: bool = True) -> None:
+                   replyable: bool = False) -> None:
     """Write one message to a session's inbox socket.
 
     On macOS and Linux the {"type":"auth",...} line the docs describe is
@@ -2552,11 +2552,7 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
             raise generation_refused("unsupported_bounded_inbox", "Bounded Windows pipe submission is unsupported")
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
-    # The size contract is on the message the caller wrote, checked once here
-    # before any transport framing is added — the same body cmd_send's preflight
-    # validated. Counting the framed text instead (the POSIX reply line, the
-    # Windows native envelope) would shrink the effective limit and make a dry
-    # run that passed fail on the real send.
+    # Validate the text passed by the caller before adding native pipe framing.
     check_message(text, remote=False)
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
         framed = claude_peer_envelope(text, replyable=replyable)
@@ -2928,7 +2924,7 @@ def own_session() -> dict | None:
             if session["pid"] == pid:
                 return session
         return None
-    if "pipe" in socket_path.lower():
+    if IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\"):
         # A Windows named pipe carries no pid; match the exported path itself.
         for session in discover(include_unreachable=True):
             candidate = session.get("socket")
@@ -3076,9 +3072,8 @@ def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     this process is itself a Claude session, so a reply can reach us back;
     otherwise return the text unchanged.
 
-    A send made with ``--no-reply-to`` sets ``replyable=False``: the native
-    ``from`` address is itself a reply route, so honoring the opt-out means not
-    adding the envelope (and with it no identity, since the two travel together).
+    The native sender name and reply address travel together, so opt-outs and
+    receiver-side delivery leave the text unwrapped.
     """
     if not replyable:
         return text
@@ -5707,9 +5702,11 @@ class ClaudeAdapter(AgentAdapter):
         if expected is not None:
             require_claude_generation(session, expected)
         revalidate_claude_selection(session)
-        # --no-reply-to must survive the native envelope: the envelope's from
-        # address is itself a reply route, so an opted-out send carries none.
-        replyable = not getattr(args, "no_reply_to", False)
+        # SSH has already framed the sender's message. A receiver-side
+        # environment must never supply a second, unrelated sender identity.
+        replyable = (getattr(args, "b64", None) is None
+                     and not getattr(args, "no_from", False)
+                     and not getattr(args, "no_reply_to", False))
         if not args.dry_run:
             if expected is not None:
                 post_to_socket(session["socket"], text, pid=session["pid"],

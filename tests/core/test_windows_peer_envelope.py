@@ -1,5 +1,8 @@
 """Windows native peer-envelope regression tests; no live inbox is contacted."""
 
+import base64
+from contextlib import redirect_stdout
+import io
 import os
 import sys
 import unittest
@@ -16,6 +19,7 @@ class OwnSessionWindows(unittest.TestCase):
         rows = [{"pid": 77, "name": "sender", "reachable": True, "socket": PIPE}]
         with mock.patch.dict(os.environ,
                              {"CLAUDE_CODE_MESSAGING_SOCKET": PIPE.upper()}), \
+             mock.patch.object(peer, "IS_WINDOWS", True), \
              mock.patch.object(peer, "discover", return_value=rows):
             self.assertEqual(peer.own_session()["name"], "sender")
 
@@ -28,7 +32,8 @@ class OwnSessionWindows(unittest.TestCase):
 
     def test_odd_posix_socket_does_not_scan_the_registry(self):
         with mock.patch.dict(os.environ,
-                             {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/x/odd.sock"}), \
+                             {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/pipeline/odd.sock"}), \
+             mock.patch.object(peer, "IS_WINDOWS", False), \
              mock.patch.object(peer, "discover") as discover:
             self.assertIsNone(peer.own_session())
         discover.assert_not_called()
@@ -72,7 +77,7 @@ class PipeSubmission(unittest.TestCase):
         with mock.patch.object(peer, "IS_WINDOWS", True), \
              mock.patch.object(peer, "own_session", return_value=session), \
              mock.patch.object(peer, "_post_to_pipe") as pipe:
-            peer.post_to_socket(self.TARGET, "hello", pid=9)
+            peer.post_to_socket(self.TARGET, "hello", pid=9, replyable=True)
         piped = pipe.call_args.args[2]
         self.assertIn("<cross-session-message", piped)
         self.assertIn("hello", piped)
@@ -81,8 +86,33 @@ class PipeSubmission(unittest.TestCase):
         with mock.patch.object(peer, "IS_WINDOWS", True), \
              mock.patch.object(peer, "own_session", return_value=None), \
              mock.patch.object(peer, "_post_to_pipe") as pipe:
-            peer.post_to_socket(self.TARGET, "hello", pid=9)
+            peer.post_to_socket(self.TARGET, "hello", pid=9, replyable=True)
         self.assertEqual(pipe.call_args.args[2], "hello")
+
+    def test_cli_only_adds_native_envelope_when_direct_local_and_opted_in(self):
+        sender = {"pid": 42, "name": "sender", "socket": PIPE}
+        receiver = {"pid": 9, "name": "target", "socket": self.TARGET, "reachable": True}
+        options = ["send", "--to", "target", "--json", "--no-update-notice"]
+        ssh_body = "fixture from the original SSH sender"
+        cases = (
+            (["hello"], "hello", True),
+            (["--no-from", "hello"], "hello", False),
+            (["--no-reply-to", "hello"], "hello", False),
+            (["--b64", base64.b64encode(ssh_body.encode()).decode()], ssh_body, False),
+        )
+        for argv, body, expect_native_reply in cases:
+            with self.subTest(argv=argv), \
+                 mock.patch.object(peer, "IS_WINDOWS", True), \
+                 mock.patch.object(peer, "discover", return_value=[receiver]), \
+                 mock.patch.object(peer, "revalidate_claude_selection"), \
+                 mock.patch.object(peer, "sender_identity", return_value=None), \
+                 mock.patch.object(peer, "own_session", return_value=sender), \
+                 mock.patch.object(peer, "_post_to_pipe") as pipe, \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(peer.main(options + argv), 0)
+            delivered = pipe.call_args.args[2]
+            self.assertIn(body, delivered)
+            self.assertEqual(("uds:" + PIPE) in delivered, expect_native_reply)
 
     def test_no_reply_to_skips_the_envelope_at_the_pipe(self):
         session = {"pid": 42, "name": "sender", "socket": PIPE}

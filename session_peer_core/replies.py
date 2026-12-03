@@ -184,7 +184,7 @@ def own_session() -> dict | None:
             if session["pid"] == pid:
                 return session
         return None
-    if "pipe" in socket_path.lower():
+    if IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\"):
         # A Windows named pipe carries no pid; match the exported path itself.
         for session in discover(include_unreachable=True):
             candidate = session.get("socket")
@@ -332,9 +332,8 @@ def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     this process is itself a Claude session, so a reply can reach us back;
     otherwise return the text unchanged.
 
-    A send made with ``--no-reply-to`` sets ``replyable=False``: the native
-    ``from`` address is itself a reply route, so honoring the opt-out means not
-    adding the envelope (and with it no identity, since the two travel together).
+    The native sender name and reply address travel together, so opt-outs and
+    receiver-side delivery leave the text unwrapped.
     """
     if not replyable:
         return text
