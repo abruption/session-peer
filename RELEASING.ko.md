@@ -1,5 +1,9 @@
 # session-peer 릴리스
 
+## v1.6.3 준비
+
+[후보 릴리스 노트](docs/ko/releases/v1.6.3.md)에 Windows Claude 회신 수정, Control 의존성 업데이트, 호스팅 Relay 종료 안내를 정리했습니다. 준비 PR이 병합되면 검증된 main 커밋에서 릴리스 아티팩트를 준비합니다.
+
 ## v1.6.2 준비
 
 2026-11-19. v1.6.2 소스 후보에는 #407의 Vite 8.3.8 보안 수정(GHSA-p4f5-76q4-ffq7)과 SQLite 3.51.3의 WAL 재설정 수정을 포함한 better-sqlite3 12.8.0이 들어 있습니다. Control은 검증된 소스와 잠금 파일로 빌드합니다. Python wheel과 sdist는 별도로 검증합니다.

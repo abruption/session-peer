@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.6.3 准备
+
+[候选版本说明](docs/zh-CN/releases/v1.6.3.md)记录了 Windows Claude 回复修复、Control 依赖更新，以及托管 Relay 停运后的文档更新。准备 PR 合并后，从经过验证的 main 提交准备发布制品。
+
 ## v1.6.2 准备
 
 2026-11-19. v1.6.2源码候选包含 #407 的 Vite 8.3.8 修复（GHSA-p4f5-76q4-ffq7），以及内置 SQLite 3.51.3 WAL 重置修复的 better-sqlite3 12.8.0。Control 使用经过验证的源码和锁定文件构建。请单独验证 Python wheel 和 sdist。

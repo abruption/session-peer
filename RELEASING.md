@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.6.3 preparation
+
+The [candidate notes](docs/releases/v1.6.3.md) describe the Windows Claude reply fixes, Control dependency updates, and hosted Relay retirement documentation. Prepare release artifacts from the verified main commit after the preparation PR is merged.
+
 ## v1.6.2 preparation
 
 2026-11-19. The v1.6.2 source candidate includes Vite 8.3.8 from #407 (GHSA-p4f5-76q4-ffq7) and better-sqlite3 12.8.0, which bundles the SQLite 3.51.3 WAL-reset fix. Control deployments build from verified source and its lockfile. Verify the Python wheel and sdist separately.
