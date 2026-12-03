@@ -505,9 +505,11 @@ def _read_win_auth(pid: int, directory=None) -> str | None:
 
 def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=None,
                   expected_generation=None) -> None:
-    """Write one message to a Windows named pipe inbox."""
-    check_message(text, remote=False)
+    """Write one already-validated message to a Windows named pipe inbox.
 
+    The size contract lives in ``post_to_socket``, which checks the caller's
+    body before adding transport framing; this primitive only writes.
+    """
     auth_line = (_read_win_auth(pid, claude_selection_directory(generation_session))
                  if isinstance(generation_session, ClaudeSession) else _read_win_auth(pid))
     if auth_line is None:
@@ -534,7 +536,8 @@ def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=Non
 
 
 def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_session=None,
-                   expected_generation=None, effect_deadline=None, total_deadline=None) -> None:
+                   expected_generation=None, effect_deadline=None, total_deadline=None,
+                   replyable: bool = False) -> None:
     """Write one message to a session's inbox socket.
 
     On macOS and Linux the {"type":"auth",...} line the docs describe is
@@ -559,12 +562,13 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
             raise generation_refused("unsupported_bounded_inbox", "Bounded Windows pipe submission is unsupported")
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
+    # Validate the text passed by the caller before adding native pipe framing.
+    check_message(text, remote=False)
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
-        _post_to_pipe(socket_path, pid, text, generation_session=generation_session,
+        framed = claude_peer_envelope(text, replyable=replyable)
+        _post_to_pipe(socket_path, pid, framed, generation_session=generation_session,
                       expected_generation=expected_generation)
         return
-
-    check_message(text, remote=False)
 
     payload = json.dumps(
         {"type": "user", "message": {"role": "user", "content": text}},

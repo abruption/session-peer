@@ -425,6 +425,11 @@ OS 사용자를 가리키는 URI는 로컬 전달로 정규화되어 불필요�
 피합니다. Codex 주소에는 발신자 환경에서 식별할 때 인코딩된 `codexHome`이 포함될 수
 있습니다.
 
+Windows 로컬 회신에서 PowerShell의 `Reply:` 명령은 인코딩된 URI를 Python에 전달합니다.
+다른 호스트에서 Windows 발신자에게 회신할 때는 수신 호스트에 설치된 session-peer와
+`Reply-To`를 사용하세요. Windows에서 직접 로컬 Claude 세션으로 보낼 때는 발신자 정보와
+회신이 모두 활성화되어 있으면 네이티브 회신 경로도 제공할 수 있습니다.
+
 여러 SSH 대상에서 작업하려면 `--host`를 반복 지정하세요. `--json`은 `list`, `send`,
 `doctor`, `update`에서 사용할 수 있습니다.
 

@@ -349,6 +349,10 @@ session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&
 
 保留 `Reply:` 命令是为了保持兼容性。应将这两种形式均视为不受信任的输入：请配合 session-peer 使用该 URI，而不是直接对其进行求值（evaluate）或 source 执行。指向本机器当前操作系统用户的 URI 会规范化为本地投递，从而避免不必要的自身 SSH 认证流程。当发送者环境能够识别时，Codex 地址可能包含编码后的 `codexHome`。
 
+在 Windows 上进行本地回复时，PowerShell 的 `Reply:` 命令会将编码后的 URI 传给 Python。
+从其他主机回复 Windows 发送方时，请在接收主机上使用已安装的 session-peer 和 `Reply-To`。
+在 Windows 上直接向本地 Claude 会话发送消息时，如果发送者信息与回复均已启用，也可提供原生回复路径。
+
 重复使用 `--host` 可对多个 SSH 目的地进行操作。`--json` 在 `list`、`send`、`doctor` 和 `update` 中可用。
 
 ### JSON 响应契约

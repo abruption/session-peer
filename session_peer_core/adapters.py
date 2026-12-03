@@ -148,15 +148,22 @@ class ClaudeAdapter(AgentAdapter):
         if expected is not None:
             require_claude_generation(session, expected)
         revalidate_claude_selection(session)
+        # SSH has already framed the sender's message. A receiver-side
+        # environment must never supply a second, unrelated sender identity.
+        replyable = (getattr(args, "b64", None) is None
+                     and not getattr(args, "no_from", False)
+                     and not getattr(args, "no_reply_to", False))
         if not args.dry_run:
             if expected is not None:
                 post_to_socket(session["socket"], text, pid=session["pid"],
-                               generation_session=session, expected_generation=expected)
+                               generation_session=session, expected_generation=expected,
+                               replyable=replyable)
             else:
                 if isinstance(session, ClaudeSession):
-                    post_to_socket(session["socket"], text, pid=session["pid"], generation_session=session)
+                    post_to_socket(session["socket"], text, pid=session["pid"],
+                                   generation_session=session, replyable=replyable)
                 else:
-                    post_to_socket(session["socket"], text, pid=session["pid"])
+                    post_to_socket(session["socket"], text, pid=session["pid"], replyable=replyable)
         return {"ok": True, "target": {"pid": session["pid"], "name": session["name"]},
                 "chars": len(text), "dryRun": args.dry_run,
                 **({"targetGeneration": expected} if expected is not None else {})}

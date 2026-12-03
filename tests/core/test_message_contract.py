@@ -83,7 +83,18 @@ class TargetResolution(unittest.TestCase):
 
 
 class ReplyLine(unittest.TestCase):
+    """The reply line is platform-specific; these pin the POSIX contract.
+
+    The Windows form (quoting for cmd/PowerShell, ``sys.executable`` instead of
+    ``python3``) is covered by ``test_windows_peer_envelope``.
+    """
+
     SESSION = {"pid": 42, "name": "documents-ed", "reachable": True}
+
+    def setUp(self):
+        patcher = mock.patch.object(session_peer, "IS_WINDOWS", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def line(self, host="100.64.0.1", session=SESSION, user="alice"):
         with mock.patch.object(session_peer, "own_session", return_value=session), \
@@ -142,6 +153,11 @@ class Envelope(unittest.TestCase):
     origin.from = "unknown" — the receiver otherwise cannot tell who asked."""
 
     SESSION = {"pid": 42, "name": "documents-ed", "reachable": True}
+
+    def setUp(self):
+        patcher = mock.patch.object(session_peer, "IS_WINDOWS", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def wrap(self, body="hello", with_from=True, with_reply=True, host="100.64.0.1",
              local_reply=False):
@@ -266,6 +282,7 @@ class SenderAgent(unittest.TestCase):
 
     def test_codex_thread_is_explicit_in_header_and_reply_target(self):
         with mock.patch.object(session_peer, "own_session", return_value=None), \
+             mock.patch.object(session_peer, "IS_WINDOWS", False), \
              mock.patch.object(session_peer, "tailscale_status", return_value=None), \
              mock.patch.dict(os.environ, {"CODEX_THREAD_ID": self.THREAD}, clear=True), \
              mock.patch.object(session_peer.getpass, "getuser", return_value="alice"):

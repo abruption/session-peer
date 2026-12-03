@@ -169,17 +169,27 @@ def detect_reply_host() -> str | None:
 def own_session() -> dict | None:
     """The session this process is running inside, if any.
 
-    Claude Code exports the session's own inbox socket path, which carries its
-    pid; the registry turns that into a name. Empty when run from a plain shell.
+    Claude Code exports the session's own inbox path. On macOS/Linux it is a
+    unix socket ending in ``<pid>.sock``; on Windows it is a named pipe such as
+    ``\\\\.\\pipe\\LOCAL\\cc-msg-<hex>`` with no pid in the name. The registry
+    turns the path into a name either way. Empty when run from a plain shell.
     """
     socket_path = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
-    match = re.search(r"(\d+)\.sock$", socket_path)
-    if not match:
+    if not socket_path:
         return None
-    pid = int(match.group(1))
-    for session in discover(include_unreachable=True):
-        if session["pid"] == pid:
-            return session
+    match = re.search(r"(\d+)\.sock$", socket_path)
+    if match:
+        pid = int(match.group(1))
+        for session in discover(include_unreachable=True):
+            if session["pid"] == pid:
+                return session
+        return None
+    if IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\"):
+        # A Windows named pipe carries no pid; match the exported path itself.
+        for session in discover(include_unreachable=True):
+            candidate = session.get("socket")
+            if candidate and candidate.lower() == socket_path.lower():
+                return session
     return None
 
 
@@ -309,6 +319,35 @@ def wrap_message(
         if footer:
             parts.append(footer)
     return "\n".join(parts)
+
+
+def claude_peer_envelope(text: str, replyable: bool = True) -> str:
+    """Wrap text so a Claude Code receiver can answer on its native channel.
+
+    Claude Code parses ``<cross-session-message>`` back out for display and
+    treats the ``from`` attribute as the peer address. A message written only to
+    the inbox socket is recorded with ``from: "unknown"``, so the model has no
+    native way to reply. The address must be uri-shaped (``uds:<inbox>``) and
+    ``from-mode`` is restricted to ``bypass`` or ``prompting``. Only wrap when
+    this process is itself a Claude session, so a reply can reach us back;
+    otherwise return the text unchanged.
+
+    The native sender name and reply address travel together, so opt-outs and
+    receiver-side delivery leave the text unwrapped.
+    """
+    if not replyable:
+        return text
+    session = own_session()
+    if session is None:
+        return text
+    socket_path = str(session.get("socket") or "")
+    if not socket_path:
+        return text
+    reply = socket_path if socket_path.startswith("uds:") else f"uds:{socket_path}"
+    name = (session.get("name") or str(session.get("pid") or "")).splitlines()
+    from_name = re.sub(r'["<>]', "", name[0] if name else "")
+    return (f'<cross-session-message from="{reply}" from-name="{from_name}" '
+            f'from-mode="prompting">\n{text}\n</cross-session-message>')
 
 
 def _safe_reply_value(value: str, field: str) -> str:
@@ -446,6 +485,11 @@ def apply_reply_target(args: argparse.Namespace) -> dict | None:
     return address
 
 
+def _powershell_literal(value: str) -> str:
+    """Quote a path or encoded address for a PowerShell command."""
+    return "'" + re.sub(r"['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", value) + "'"
+
+
 def _reply_from_identity(identity: dict | None, local: bool = False) -> str | None:
     """Format a reply command from one already-detected identity."""
     if identity is None:
@@ -454,6 +498,19 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
     if not host and not local:
         return None
     script = Path(__file__).resolve()
+    if IS_WINDOWS:
+        if not local:
+            # Only this machine can use the sender's executable and script.
+            # Remote recipients get Reply-To and use their own installation.
+            return None
+        # PowerShell 5.1 can lose embedded quotes when passing a native
+        # argument. The existing URI encodes them before crossing into Python.
+        address = reply_address(identity, local=True)
+        if script.is_file():
+            base = f"& {_powershell_literal(sys.executable)} {_powershell_literal(str(script))}"
+        else:
+            base = f"& {_powershell_literal(sys.executable)} -m session_peer"
+        return f"Reply: {base} send --to {_powershell_literal(address)} --no-reply-to"
     script_str = (
         shlex.quote(str(script))
         if script.is_file()
