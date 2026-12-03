@@ -2495,9 +2495,11 @@ def _read_win_auth(pid: int, directory=None) -> str | None:
 
 def _post_to_pipe(pipe_path: str, pid: int, text: str, *, generation_session=None,
                   expected_generation=None) -> None:
-    """Write one message to a Windows named pipe inbox."""
-    check_message(text, remote=False)
+    """Write one already-validated message to a Windows named pipe inbox.
 
+    The size contract lives in ``post_to_socket``, which checks the caller's
+    body before adding transport framing; this primitive only writes.
+    """
     auth_line = (_read_win_auth(pid, claude_selection_directory(generation_session))
                  if isinstance(generation_session, ClaudeSession) else _read_win_auth(pid))
     if auth_line is None:
@@ -2550,13 +2552,17 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
             raise generation_refused("unsupported_bounded_inbox", "Bounded Windows pipe submission is unsupported")
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
+    # The size contract is on the message the caller wrote, checked once here
+    # before any transport framing is added — the same body cmd_send's preflight
+    # validated. Counting the framed text instead (the POSIX reply line, the
+    # Windows native envelope) would shrink the effective limit and make a dry
+    # run that passed fail on the real send.
+    check_message(text, remote=False)
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
-        text = claude_peer_envelope(text, replyable=replyable)
-        _post_to_pipe(socket_path, pid, text, generation_session=generation_session,
+        framed = claude_peer_envelope(text, replyable=replyable)
+        _post_to_pipe(socket_path, pid, framed, generation_session=generation_session,
                       expected_generation=expected_generation)
         return
-
-    check_message(text, remote=False)
 
     payload = json.dumps(
         {"type": "user", "message": {"role": "user", "content": text}},
@@ -3224,6 +3230,19 @@ def apply_reply_target(args: argparse.Namespace) -> dict | None:
     return address
 
 
+def _powershell_literal(value: str) -> str:
+    """Render a value for PowerShell as a single-quoted literal.
+
+    The POSIX branch uses shlex.quote for the same purpose. PowerShell is the
+    documented Windows shell: inside a double-quoted string it expands $ and
+    treats a backtick as an escape, so a detected path or session name carrying
+    either would be reinterpreted. A single-quoted string is verbatim and needs
+    only an embedded single quote doubled, so the emitted command is a literal
+    copy of the values that were detected.
+    """
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _reply_from_identity(identity: dict | None, local: bool = False) -> str | None:
     """Format a reply command from one already-detected identity."""
     if identity is None:
@@ -3236,16 +3255,15 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
         # shlex and "python3" are POSIX idioms. The documented Windows shell is
         # PowerShell, where a quoted executable path must be introduced with the
         # call operator (&) to run instead of being read as a string; reuse the
-        # interpreter that is already running this script.
-        target_arg = str(target).replace('"', "")
-        host_arg = str(host).replace('"', "")
+        # interpreter that is already running this script. Every interpolated
+        # value is quoted as a PowerShell literal so it is copied verbatim.
         if script.is_file():
-            base = f'& "{sys.executable}" "{script}"'
+            base = f"& {_powershell_literal(sys.executable)} {_powershell_literal(script)}"
         else:
-            base = f'& "{sys.executable}" -m session_peer'
-        route = "" if local else f'--host "{host_arg}" '
+            base = f"& {_powershell_literal(sys.executable)} -m session_peer"
+        route = "" if local else f"--host {_powershell_literal(host)} "
         return (f"Reply: {base} send {route}"
-                f'--to "{target_arg}" --no-reply-to')
+                f"--to {_powershell_literal(target)} --no-reply-to")
     script_str = (
         shlex.quote(str(script))
         if script.is_file()

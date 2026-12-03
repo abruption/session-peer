@@ -100,13 +100,20 @@ class ReplyCommand(unittest.TestCase):
         with mock.patch.object(peer, "IS_WINDOWS", True):
             line = peer._reply_from_identity(self.IDENTITY, local=True)
         self.assertTrue(line.startswith("Reply: "))
-        self.assertIn('& "', line)                    # PowerShell call operator
+        self.assertIn("& '", line)                    # PowerShell call operator
         self.assertIn(sys.executable, line)           # reuses this interpreter
         self.assertFalse(line.startswith("Reply: python3 "))
         self.assertNotIn("shlex", line)
         self.assertIn(" send ", line)
-        self.assertIn('--to "sender"', line)
+        self.assertIn("--to 'sender'", line)
         self.assertIn("--no-reply-to", line)
+
+    def test_windows_reply_quotes_values_literally(self):
+        identity = {"agent": "claude", "id": "x", "target": "qa\"ea$st'x", "host": None}
+        with mock.patch.object(peer, "IS_WINDOWS", True):
+            line = peer._reply_from_identity(identity, local=True)
+        self.assertIn("--to 'qa\"ea$st''x'", line)
+        self.assertNotIn("qaeast", line)
 
     def test_posix_reply_keeps_the_python3_form(self):
         with mock.patch.object(peer, "IS_WINDOWS", False):
