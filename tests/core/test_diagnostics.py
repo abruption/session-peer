@@ -20,6 +20,13 @@ THREAD = "01900000-0000-7000-8000-000000000045"
 
 
 class ReplyAddresses(unittest.TestCase):
+    def setUp(self):
+        # The legacy reply line is POSIX-shaped; the Windows form is covered in
+        # test_windows_peer_envelope.
+        patcher = mock.patch.object(peer, "IS_WINDOWS", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_local_claude_round_trip(self):
         identity = {"agent": "claude", "id": "my session", "target": "my session", "host": None}
         uri = peer.reply_address(identity, local=True)

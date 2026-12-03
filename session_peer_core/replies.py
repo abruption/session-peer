@@ -169,17 +169,27 @@ def detect_reply_host() -> str | None:
 def own_session() -> dict | None:
     """The session this process is running inside, if any.
 
-    Claude Code exports the session's own inbox socket path, which carries its
-    pid; the registry turns that into a name. Empty when run from a plain shell.
+    Claude Code exports the session's own inbox path. On macOS/Linux it is a
+    unix socket ending in ``<pid>.sock``; on Windows it is a named pipe such as
+    ``\\\\.\\pipe\\LOCAL\\cc-msg-<hex>`` with no pid in the name. The registry
+    turns the path into a name either way. Empty when run from a plain shell.
     """
     socket_path = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
-    match = re.search(r"(\d+)\.sock$", socket_path)
-    if not match:
+    if not socket_path:
         return None
-    pid = int(match.group(1))
-    for session in discover(include_unreachable=True):
-        if session["pid"] == pid:
-            return session
+    match = re.search(r"(\d+)\.sock$", socket_path)
+    if match:
+        pid = int(match.group(1))
+        for session in discover(include_unreachable=True):
+            if session["pid"] == pid:
+                return session
+        return None
+    if "pipe" in socket_path.lower():
+        # A Windows named pipe carries no pid; match the exported path itself.
+        for session in discover(include_unreachable=True):
+            candidate = session.get("socket")
+            if candidate and candidate.lower() == socket_path.lower():
+                return session
     return None
 
 
@@ -309,6 +319,30 @@ def wrap_message(
         if footer:
             parts.append(footer)
     return "\n".join(parts)
+
+
+def claude_peer_envelope(text: str) -> str:
+    """Wrap text so a Claude Code receiver can answer on its native channel.
+
+    Claude Code parses ``<cross-session-message>`` back out for display and
+    treats the ``from`` attribute as the peer address. A message written only to
+    the inbox socket is recorded with ``from: "unknown"``, so the model has no
+    native way to reply. The address must be uri-shaped (``uds:<inbox>``) and
+    ``from-mode`` is restricted to ``bypass`` or ``prompting``. Only wrap when
+    this process is itself a Claude session, so a reply can reach us back;
+    otherwise return the text unchanged.
+    """
+    session = own_session()
+    if session is None:
+        return text
+    socket_path = str(session.get("socket") or "")
+    if not socket_path:
+        return text
+    reply = socket_path if socket_path.startswith("uds:") else f"uds:{socket_path}"
+    name = (session.get("name") or str(session.get("pid") or "")).splitlines()
+    from_name = re.sub(r'["<>]', "", name[0] if name else "")
+    return (f'<cross-session-message from="{reply}" from-name="{from_name}" '
+            f'from-mode="prompting">\n{text}\n</cross-session-message>')
 
 
 def _safe_reply_value(value: str, field: str) -> str:
@@ -454,6 +488,18 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
     if not host and not local:
         return None
     script = Path(__file__).resolve()
+    if IS_WINDOWS:
+        # shlex and "python3" are POSIX idioms. On Windows quote for the native
+        # shells and reuse the interpreter that is already running this script.
+        target_arg = str(target).replace('"', "")
+        host_arg = str(host).replace('"', "")
+        if script.is_file():
+            base = f'"{sys.executable}" "{script}"'
+        else:
+            base = f'"{sys.executable}" -m session_peer'
+        route = "" if local else f'--host "{host_arg}" '
+        return (f"Reply: {base} send {route}"
+                f'--to "{target_arg}" --no-reply-to')
     script_str = (
         shlex.quote(str(script))
         if script.is_file()

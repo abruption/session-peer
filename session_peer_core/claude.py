@@ -560,6 +560,7 @@ def post_to_socket(socket_path: str, text: str, pid: int = 0, *, generation_sess
         if time.monotonic() >= effect_deadline:
             raise generation_refused("effect_deadline_exhausted", "Effect budget exhausted; nothing sent")
     if IS_WINDOWS and socket_path.startswith("\\\\.\\pipe\\"):
+        text = claude_peer_envelope(text)
         _post_to_pipe(socket_path, pid, text, generation_session=generation_session,
                       expected_generation=expected_generation)
         return
