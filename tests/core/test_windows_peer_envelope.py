@@ -1,0 +1,100 @@
+"""Windows native peer-envelope regression tests; no live inbox is contacted."""
+
+import os
+import unittest
+from unittest import mock
+
+import session_peer as peer
+
+
+PIPE = r"\\.\pipe\LOCAL\cc-msg-0123456789abcdef0123456789abcdef"
+
+
+class OwnSessionWindows(unittest.TestCase):
+    def test_matches_exported_windows_pipe_path(self):
+        rows = [{"pid": 77, "name": "sender", "reachable": True, "socket": PIPE}]
+        with mock.patch.dict(os.environ,
+                             {"CLAUDE_CODE_MESSAGING_SOCKET": PIPE.upper()}), \
+             mock.patch.object(peer, "discover", return_value=rows):
+            self.assertEqual(peer.own_session()["name"], "sender")
+
+    def test_still_reads_pid_from_posix_socket(self):
+        rows = [{"pid": 4011, "name": "worker", "reachable": True}]
+        with mock.patch.dict(os.environ,
+                             {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/x/4011.sock"}), \
+             mock.patch.object(peer, "discover", return_value=rows):
+            self.assertEqual(peer.own_session()["name"], "worker")
+
+    def test_odd_posix_socket_does_not_scan_the_registry(self):
+        with mock.patch.dict(os.environ,
+                             {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/x/odd.sock"}), \
+             mock.patch.object(peer, "discover") as discover:
+            self.assertIsNone(peer.own_session())
+        discover.assert_not_called()
+
+
+class Envelope(unittest.TestCase):
+    def test_no_envelope_outside_a_session(self):
+        with mock.patch.object(peer, "own_session", return_value=None):
+            self.assertEqual(peer.claude_peer_envelope("hello"), "hello")
+
+    def test_wraps_with_uds_address_and_prompting_mode(self):
+        session = {"pid": 42, "name": "sender", "socket": PIPE}
+        with mock.patch.object(peer, "own_session", return_value=session):
+            wrapped = peer.claude_peer_envelope("hello")
+        self.assertTrue(wrapped.startswith(
+            '<cross-session-message from="uds:' + PIPE))
+        self.assertIn('from-name="sender"', wrapped)
+        self.assertIn('from-mode="prompting"', wrapped)
+        self.assertIn("\nhello\n", wrapped)
+        self.assertTrue(wrapped.endswith("</cross-session-message>"))
+
+    def test_sanitizes_quotes_and_brackets_in_the_name(self):
+        session = {"pid": 42, "name": 'bad"<name>', "socket": PIPE}
+        with mock.patch.object(peer, "own_session", return_value=session):
+            wrapped = peer.claude_peer_envelope("hello")
+        self.assertIn('from-name="badname"', wrapped)
+
+
+class PipeSubmission(unittest.TestCase):
+    TARGET = r"\\.\pipe\LOCAL\cc-msg-target"
+
+    def test_windows_post_socket_wraps_before_pipe_write(self):
+        session = {"pid": 42, "name": "sender", "socket": PIPE}
+        with mock.patch.object(peer, "IS_WINDOWS", True), \
+             mock.patch.object(peer, "own_session", return_value=session), \
+             mock.patch.object(peer, "_post_to_pipe") as pipe:
+            peer.post_to_socket(self.TARGET, "hello", pid=9)
+        piped = pipe.call_args.args[2]
+        self.assertIn("<cross-session-message", piped)
+        self.assertIn("hello", piped)
+
+    def test_outside_a_session_the_pipe_gets_the_plain_text(self):
+        with mock.patch.object(peer, "IS_WINDOWS", True), \
+             mock.patch.object(peer, "own_session", return_value=None), \
+             mock.patch.object(peer, "_post_to_pipe") as pipe:
+            peer.post_to_socket(self.TARGET, "hello", pid=9)
+        self.assertEqual(pipe.call_args.args[2], "hello")
+
+
+class ReplyCommand(unittest.TestCase):
+    IDENTITY = {"agent": "claude", "id": "sender", "target": "sender", "host": None}
+
+    def test_windows_reply_uses_running_interpreter_not_python3(self):
+        with mock.patch.object(peer, "IS_WINDOWS", True):
+            line = peer._reply_from_identity(self.IDENTITY, local=True)
+        self.assertTrue(line.startswith("Reply: "))
+        self.assertNotIn("python3", line)
+        self.assertNotIn("shlex", line)
+        self.assertIn(" send ", line)
+        self.assertIn('--to "sender"', line)
+        self.assertIn("--no-reply-to", line)
+
+    def test_posix_reply_keeps_the_python3_form(self):
+        with mock.patch.object(peer, "IS_WINDOWS", False):
+            line = peer._reply_from_identity(self.IDENTITY, local=True)
+        self.assertIn("python3", line)
+
+
+if __name__ == "__main__":
+    unittest.main()
