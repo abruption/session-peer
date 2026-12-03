@@ -3226,16 +3226,8 @@ def apply_reply_target(args: argparse.Namespace) -> dict | None:
 
 
 def _powershell_literal(value: str) -> str:
-    """Render a value for PowerShell as a single-quoted literal.
-
-    The POSIX branch uses shlex.quote for the same purpose. PowerShell is the
-    documented Windows shell: inside a double-quoted string it expands $ and
-    treats a backtick as an escape, so a detected path or session name carrying
-    either would be reinterpreted. A single-quoted string is verbatim and needs
-    only an embedded single quote doubled, so the emitted command is a literal
-    copy of the values that were detected.
-    """
-    return "'" + str(value).replace("'", "''") + "'"
+    """Quote a path or encoded address for a PowerShell command."""
+    return "'" + re.sub(r"['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", value) + "'"
 
 
 def _reply_from_identity(identity: dict | None, local: bool = False) -> str | None:
@@ -3247,18 +3239,18 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
         return None
     script = Path(__file__).resolve()
     if IS_WINDOWS:
-        # shlex and "python3" are POSIX idioms. The documented Windows shell is
-        # PowerShell, where a quoted executable path must be introduced with the
-        # call operator (&) to run instead of being read as a string; reuse the
-        # interpreter that is already running this script. Every interpolated
-        # value is quoted as a PowerShell literal so it is copied verbatim.
+        if not local:
+            # Only this machine can use the sender's executable and script.
+            # Remote recipients get Reply-To and use their own installation.
+            return None
+        # PowerShell 5.1 can lose embedded quotes when passing a native
+        # argument. The existing URI encodes them before crossing into Python.
+        address = reply_address(identity, local=True)
         if script.is_file():
-            base = f"& {_powershell_literal(sys.executable)} {_powershell_literal(script)}"
+            base = f"& {_powershell_literal(sys.executable)} {_powershell_literal(str(script))}"
         else:
             base = f"& {_powershell_literal(sys.executable)} -m session_peer"
-        route = "" if local else f"--host {_powershell_literal(host)} "
-        return (f"Reply: {base} send {route}"
-                f"--to {_powershell_literal(target)} --no-reply-to")
+        return f"Reply: {base} send --to {_powershell_literal(address)} --no-reply-to"
     script_str = (
         shlex.quote(str(script))
         if script.is_file()

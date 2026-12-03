@@ -3,8 +3,13 @@
 import base64
 from contextlib import redirect_stdout
 import io
+import json
 import os
+from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -129,21 +134,55 @@ class ReplyCommand(unittest.TestCase):
     def test_windows_reply_uses_running_interpreter_not_python3(self):
         with mock.patch.object(peer, "IS_WINDOWS", True):
             line = peer._reply_from_identity(self.IDENTITY, local=True)
+        uri = peer.reply_address(self.IDENTITY, local=True)
         self.assertTrue(line.startswith("Reply: "))
         self.assertIn("& '", line)                    # PowerShell call operator
-        self.assertIn(sys.executable, line)           # reuses this interpreter
+        self.assertIn(peer._powershell_literal(sys.executable), line)
         self.assertFalse(line.startswith("Reply: python3 "))
         self.assertNotIn("shlex", line)
         self.assertIn(" send ", line)
-        self.assertIn("--to 'sender'", line)
+        self.assertIn(f"--to '{uri}'", line)
         self.assertIn("--no-reply-to", line)
 
-    def test_windows_reply_quotes_values_literally(self):
-        identity = {"agent": "claude", "id": "x", "target": "qa\"ea$st'x", "host": None}
+    def test_windows_reply_uses_encoded_target(self):
+        target = "qa\"ea$st'x ` ’"
+        identity = {**self.IDENTITY, "id": target, "target": target}
         with mock.patch.object(peer, "IS_WINDOWS", True):
             line = peer._reply_from_identity(identity, local=True)
-        self.assertIn("--to 'qa\"ea$st''x'", line)
-        self.assertNotIn("qaeast", line)
+        uri = line.split(" --to '", 1)[1].split("'", 1)[0]
+        self.assertNotIn('"', uri)
+        self.assertEqual(peer.parse_reply_address(uri)["target"], target)
+
+    def test_windows_ssh_reply_uses_the_structured_address(self):
+        identity = {**self.IDENTITY, "host": "sender.example"}
+        with mock.patch.object(peer, "IS_WINDOWS", True):
+            framed = peer.wrap_message("hello", None, False, True, identity=identity)
+        self.assertIn("Reply-To: " + peer.reply_address(identity), framed)
+        self.assertNotIn("\nReply: ", framed)
+
+    @unittest.skipUnless(sys.platform == "win32", "needs Windows native argv")
+    def test_generated_reply_passes_one_target_and_separate_opt_out_to_python(self):
+        shells = [path for name in ("powershell.exe", "pwsh.exe") if (path := shutil.which(name))]
+        if not shells:
+            self.skipTest("PowerShell is unavailable")
+        target = "qa\"ea$st'x ` ’"
+        identity = {**self.IDENTITY, "id": target, "target": target}
+        with tempfile.TemporaryDirectory() as directory:
+            probe = Path(directory) / "argv probe's.py"
+            probe.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+            with mock.patch.object(peer, "__file__", str(probe)):
+                line = peer._reply_from_identity(identity, local=True)
+            command = base64.b64encode(line[len("Reply: "):].encode("utf-16-le")).decode("ascii")
+            expected = ["send", "--to", peer.reply_address(identity, local=True), "--no-reply-to"]
+            for shell in shells:
+                with self.subTest(shell=shell):
+                    result = subprocess.run(
+                        [shell, "-NoProfile", "-NonInteractive", "-EncodedCommand", command],
+                        capture_output=True, text=True, timeout=20, check=True,
+                    )
+                    argv = json.loads(result.stdout)
+                    self.assertEqual(argv, expected)
+                    self.assertEqual(peer.parse_reply_address(argv[2])["target"], target)
 
     def test_posix_reply_keeps_the_python3_form(self):
         with mock.patch.object(peer, "IS_WINDOWS", False):

@@ -429,6 +429,12 @@ session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&
 パスを回避します。Codex アドレスには、送信者環境で特定できる場合にエンコードされた
 `codexHome` が含まれることがあります。
 
+Windows のローカル返信では、PowerShell の `Reply:` コマンドがエンコードされた URI を
+Python に渡します。別のホストから Windows の送信者に返信する場合は、受信ホストに
+インストールされた session-peer で `Reply-To` を使用してください。Windows 上の Claude
+セッションに直接ローカル送信すると、送信者情報と返信の両方が有効な場合にネイティブの
+返信経路も利用できます。
+
 複数の SSH 送信先を操作するには、`--host` を繰り返します。`--json` は
 `list`、`send`、`doctor`、および `update` で使用できます。
 

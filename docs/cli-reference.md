@@ -436,6 +436,12 @@ URI that points to the current OS user on this machine is normalized to local
 delivery, avoiding an unnecessary self-SSH authentication path. Codex addresses
 may include an encoded `codexHome` when the sender environment identifies it.
 
+For a local Windows reply, the PowerShell `Reply:` command passes the encoded
+URI to Python. For a cross-host reply to a Windows sender, use `Reply-To` with
+the session-peer installation on the receiving host. A direct local Windows
+Claude send can also provide a native reply route when both sender metadata
+and replies are enabled.
+
 Repeat `--host` to operate on several SSH destinations. `--json` is available on
 `list`, `send`, `doctor`, and `update`.
 
