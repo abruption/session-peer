@@ -33,7 +33,7 @@ session-peer使用各智能体自身的收件箱和队列；接收方智能体�
 ### 安装
 
 需要Python 3.9或更高版本。核心本地与SSH CLI没有第三方Python依赖。
-源码版本：**1.6.2**。稳定版 **1.6.2** 已于 2026-11-19 在 [GitHub](https://github.com/abruption/session-peer/releases/tag/v1.6.2) 和 [PyPI](https://pypi.org/project/session-peer/1.6.2/) 发布。
+源码版本：**1.6.3**。稳定版 **1.6.2** 已于 2026-11-19 在 [GitHub](https://github.com/abruption/session-peer/releases/tag/v1.6.2) 和 [PyPI](https://pypi.org/project/session-peer/1.6.2/) 发布。
 
 此前的公开版本 **1.6.1**（2026-11-17作为稳定版[GitHub v1.6.1](https://github.com/abruption/session-peer/releases/tag/v1.6.1)发布，[PyPI](https://pypi.org/project/session-peer/1.6.1/)也已提供）。[发布记录](docs/zh-CN/releases/v1.6.1.md#v161-publication-record)列出源码`23ec62bf0f25cbf1cdbf6ea04710d0854ad34e80`、准确上传时间及哈希，包括单独的GitHub安装程序资产。有日期的[准备检查](docs/zh-CN/releases/v1.6.1.md)作为历史保留。此前已发布运行时：**1.6.0**（2026-11-15作为稳定版[GitHub v1.6.0](https://github.com/abruption/session-peer/releases/tag/v1.6.0)发布，[PyPI](https://pypi.org/project/session-peer/1.6.0/)也已提供）。[发布记录](docs/zh-CN/releases/v1.6.0.md#v160-publication-record)列出源码`8a45803748baf371dd31bb33db5db68373cd45f5`、准确上传时间及哈希。有日期的[准备检查](docs/zh-CN/releases/v1.6.0.md)作为历史保留。[v1.5.0发布记录](docs/zh-CN/releases/v1.5.0.md#v150-publication-record)保留源码`9a0b23ff5e1f83e1cee4dc22bec7e3c0ca8063bb`及其[PyPI版本记录](https://pypi.org/project/session-peer/1.5.0/)；[v1.4.2](docs/zh-CN/releases/v1.4.2.md#v142-publication-record)、[v1.4.1](docs/zh-CN/releases/v1.4.1.md)及[v1.4.0](docs/zh-CN/releases/v1.4.0.md#v140-publication-record)仍是历史证据。包发布、全局安装、Node Control部署及独立管理技能更新相互区分。
 

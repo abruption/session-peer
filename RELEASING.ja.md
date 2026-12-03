@@ -1,5 +1,9 @@
 # session-peerのリリース
 
+## v1.6.3 準備
+
+[候補版のリリースノート](docs/ja/releases/v1.6.3.md)には、Windows Claude の返信修正、Control の依存関係更新、ホスティング Relay の終了に伴う文書更新を記載しています。準備 PR のマージ後、検証済みの main コミットから成果物を準備します。
+
 ## v1.6.2 準備
 
 2026-11-19. v1.6.2のソース候補には、#407のVite 8.3.8の修正（GHSA-p4f5-76q4-ffq7）と、SQLite 3.51.3のWALリセット修正を含むbetter-sqlite3 12.8.0が入ります。Controlは検証済みのソースとロックファイルからビルドします。Pythonのwheelとsdistは別途検証します。
