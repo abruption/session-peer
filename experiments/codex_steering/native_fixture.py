@@ -120,7 +120,7 @@ class Provider:
                         "id": f"resp-{number}", "usage": {
                             "input_tokens": 1, "input_tokens_details": None,
                             "output_tokens": 1, "output_tokens_details": None, "total_tokens": 2}}})
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass  # Expected when ON steering preempts the initial stream.
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)

@@ -76,6 +76,9 @@ enabled = false
 [features]
 instant_interrupt = true
 enable_request_compression = false
+plugins = false
+plugin_sharing = false
+remote_plugin = false
 [model_providers.local_fixture]
 name = "owned synthetic provider"
 base_url = "http://127.0.0.1:{provider_port}/v1"
