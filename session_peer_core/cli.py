@@ -77,6 +77,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"session-peer {__version__}")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
+    add_steer_parser(subparsers)
 
     def add_common(sub: argparse.ArgumentParser) -> None:
         sub.add_argument("--ssh-identity", action="store_true", help="report connection-verified SSH host-key identity (POSIX opt-in)")
@@ -425,6 +426,8 @@ def _main(argv: list[str] | None = None) -> int:
     if args.json and output_format == "text":
         parser.error("--json conflicts with --output-format text")
     args.json = args.json or output_format == "json"
+    if args.command == "steer":
+        return cmd_steer(args)
     if getattr(args, "explain_json", False):
         if not args.dry_run:
             parser.error("--explain-json requires --dry-run")

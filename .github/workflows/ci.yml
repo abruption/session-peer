@@ -9,6 +9,64 @@ permissions:
   contents: read
 
 jobs:
+  native-steering:
+    name: native steering (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify native opt-in steering against a synthetic provider
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'session-peer-native-steering'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $release = 'https://github.com/openai/codex/releases/download/rust-v0.174.0'
+          if ($IsWindows) {
+            $fixtureRoot = $root
+            $asset = 'codex-x86_64-pc-windows-msvc.exe'
+            $digest = '943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4'
+          } else {
+            if ((uname -m) -ne 'arm64') { throw 'The pinned macOS binary requires arm64' }
+            $fixtureRoot = '/private/tmp'
+            $asset = 'codex-aarch64-apple-darwin.tar.gz'
+            $digest = '129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0'
+          }
+          $download = Join-Path $root $asset
+          Invoke-WebRequest "$release/$asset" -OutFile $download
+          if ((Get-FileHash $download -Algorithm SHA256).Hash -ine $digest) {
+            throw 'Codex test artifact checksum mismatch'
+          }
+          if ($IsWindows) {
+            $codex = $download
+          } else {
+            tar -xzf $download -C $root
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $codex = Join-Path $root 'codex-aarch64-apple-darwin'
+            if (-not (Test-Path $codex -PathType Leaf)) { throw 'Missing pinned Codex binary' }
+          }
+          if ((& $codex --version) -ne 'codex-cli 0.174.0' -or $LASTEXITCODE -ne 0) {
+            throw 'Unexpected Codex version'
+          }
+          $environment = Join-Path $root 'venv'
+          python -m venv $environment
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $python = Join-Path $environment $(if ($IsWindows) { 'Scripts/python.exe' } else { 'bin/python' })
+          $entry = Join-Path $environment $(if ($IsWindows) { 'Scripts/session-peer.exe' } else { 'bin/session-peer' })
+          & $python -m pip install '.[steering]'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python experiments/codex_steering/platform_fixture.py --codex $codex --entrypoint $entry --temp-root $fixtureRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   relay-control:
     name: optional relay control (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
@@ -377,11 +435,12 @@ jobs:
   release-gate:
     name: release gate
     if: ${{ always() }}
-    needs: [relay-control, test, docs, package, shell, install-smoke, mcp, relay, dependency-audit]
+    needs: [native-steering, relay-control, test, docs, package, shell, install-smoke, mcp, relay, dependency-audit]
     runs-on: ubuntu-latest
     steps:
       - name: Require every release-critical job
         env:
+          NATIVE_STEERING: ${{ needs.native-steering.result }}
           RELAY_CONTROL: ${{ needs.relay-control.result }}
           TEST: ${{ needs.test.result }}
           DOCS: ${{ needs.docs.result }}
@@ -392,7 +451,7 @@ jobs:
           RELAY: ${{ needs.relay.result }}
           DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
         run: |
-          for result in "$RELAY_CONTROL" "$TEST" "$DOCS" "$PACKAGE" "$SHELL" \
+          for result in "$NATIVE_STEERING" "$RELAY_CONTROL" "$TEST" "$DOCS" "$PACKAGE" "$SHELL" \
             "$INSTALL_SMOKE" "$MCP" "$RELAY" "$DEPENDENCY_AUDIT"; do
             test "$result" = success
           done

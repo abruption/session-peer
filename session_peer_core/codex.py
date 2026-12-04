@@ -852,11 +852,30 @@ k.LocalFree.restype = w.HLOCAL
 a.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
 a.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD, c.POINTER(w.DWORD)]
 a.ConvertSidToStringSidW.argtypes = [w.LPVOID, c.POINTER(w.LPWSTR)]
+a.IsTokenRestricted.argtypes = [w.HANDLE]
+a.IsTokenRestricted.restype = w.BOOL
 
 def checked(value):
     if not value: raise OSError('native process inspection failed')
 
-def identity(pid, expected_start=None):
+def token_value(token, kind):
+    value, needed = w.DWORD(), w.DWORD()
+    checked(a.GetTokenInformation(token, kind, c.byref(value), c.sizeof(value), c.byref(needed)))
+    return value.value
+
+def token_sid(token, kind):
+    needed = w.DWORD()
+    a.GetTokenInformation(token, kind, None, 0, c.byref(needed))
+    if not 0 < needed.value <= 65536: raise ValueError('invalid token info size')
+    buffer = c.create_string_buffer(needed.value)
+    checked(a.GetTokenInformation(token, kind, buffer, needed.value, c.byref(needed)))
+    sid = c.cast(buffer, c.POINTER(TokenUser)).contents.sid
+    text = w.LPWSTR()
+    checked(a.ConvertSidToStringSidW(sid, c.byref(text)))
+    try: return text.value
+    finally: k.LocalFree(c.cast(text, w.HLOCAL))
+
+def identity(pid, expected_start=None, include_image=False):
     handle = k.OpenProcess(0x1000, False, pid)
     checked(handle)
     try:
@@ -867,20 +886,20 @@ def identity(pid, expected_start=None):
         image, size = c.create_unicode_buffer(32768), w.DWORD(32768)
         checked(k.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)))
         token = w.HANDLE()
+        context = None
         checked(a.OpenProcessToken(handle, 8, c.byref(token)))
         try:
-            needed = w.DWORD()
-            a.GetTokenInformation(token, 1, None, 0, c.byref(needed))
-            if not 0 < needed.value <= 65536: raise ValueError('invalid token info size')
-            buffer = c.create_string_buffer(needed.value)
-            checked(a.GetTokenInformation(token, 1, buffer, needed.value, c.byref(needed)))
-            sid = c.cast(buffer, c.POINTER(TokenUser)).contents.sid
-            text = w.LPWSTR()
-            checked(a.ConvertSidToStringSidW(sid, c.byref(text)))
-            try: uid = text.value
-            finally: k.LocalFree(c.cast(text, w.HLOCAL))
+            uid = token_sid(token, 1)
+            if include_image:
+                if token_value(token, 29) or a.IsTokenRestricted(token):
+                    raise ValueError('restricted or AppContainer token')
+                context = [token_value(token, 20), token_value(token, 12), token_sid(token, 25)]
         finally: k.CloseHandle(token)
-        return {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        result = {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        if include_image:
+            result['image'] = image.value
+            result['context'] = context
+        return result
     finally: k.CloseHandle(handle)
 
 def openers(path):
@@ -902,19 +921,68 @@ def openers(path):
                 for row in rows[:count.value]]
     finally: rm.RmEndSession(session)
 
+def tcp_peer(value):
+    class TcpRow(c.Structure):
+        _fields_ = [(name, w.DWORD) for name in
+                    ('state', 'local_addr', 'local_port', 'remote_addr', 'remote_port', 'pid')]
+
+    import socket
+    import struct
+    local_port, remote_port = json.loads(value)
+    endpoint = struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]
+    iphlp = c.WinDLL('iphlpapi', use_last_error=True)
+    get_table = iphlp.GetExtendedTcpTable
+    get_table.argtypes = [w.LPVOID, c.POINTER(w.DWORD), w.BOOL, w.ULONG, c.c_int, w.ULONG]
+    get_table.restype = w.DWORD
+    length = w.DWORD()
+    checked(get_table(None, c.byref(length), False, socket.AF_INET, 5, 0) == 122)
+    for _ in range(3):
+        if not 4 <= length.value <= 4 * 1024 * 1024:
+            raise ValueError('TCP table size')
+        buffer = c.create_string_buffer(length.value)
+        status = get_table(buffer, c.byref(length), False, socket.AF_INET, 5, 0)
+        if status == 122: continue
+        checked(status == 0)
+        count = w.DWORD.from_buffer(buffer).value
+        if 4 + count * c.sizeof(TcpRow) > len(buffer):
+            raise ValueError('TCP table row count')
+        rows = (TcpRow * count).from_buffer(buffer, 4)
+        matches = [row.pid for row in rows if row.state == 5 and row.local_addr == endpoint
+                   and row.remote_addr == endpoint and socket.ntohs(row.local_port & 0xffff) == local_port
+                   and socket.ntohs(row.remote_port & 0xffff) == remote_port]
+        if len(matches) != 1: raise ValueError('unverified TCP peer')
+        owner = identity(matches[0], include_image=True)
+        current = identity(int(sys.argv[3]), include_image=True)
+        if owner['uid'] != current['uid'] or owner['context'] != current['context']:
+            raise ValueError('TCP peer has a different security context')
+        return [owner]
+    raise OSError('TCP table changed during inspection')
+
 try:
-    result = [identity(int(sys.argv[2]))] if sys.argv[1] == 'identity' else openers(sys.argv[2])
+    if sys.argv[1] == 'identity':
+        result = [identity(int(sys.argv[2]))]
+    elif sys.argv[1] == 'steer-tcp-peer':
+        result = tcp_peer(sys.argv[2])
+    else:
+        result = openers(sys.argv[2])
     print(json.dumps(result))
 except Exception:
     sys.exit(1)
 '''
 
 
-def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
+def _windows_process_inspect(mode: str, value: str, *, timeout=DETECT_TIMEOUT) -> list[dict] | None:
     try:
+        if mode == "steer-tcp-peer":
+            argv = [sys.executable, "-I", "-S", "-c", _WINDOWS_PROCESS_INSPECTOR,
+                    mode, value, str(os.getpid())]
+            env = {"SystemRoot": os.environ["SystemRoot"]}
+            cwd = str(Path(sys.executable).resolve().parent)
+        else:
+            argv = [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value]
+            env = cwd = None
         done = subprocess.run(
-            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value],
-            capture_output=True, encoding="utf-8", timeout=DETECT_TIMEOUT,
+            argv, capture_output=True, encoding="utf-8", timeout=timeout, env=env, cwd=cwd,
         )
         if done.returncode or len(done.stdout) > 64 * 1024:
             return None
@@ -926,7 +994,7 @@ def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
                                         for key in ("uid", "command", "startTime")) for row in rows):
             return None
         return rows
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         return None
 
 

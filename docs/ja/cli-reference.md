@@ -1223,3 +1223,48 @@ session-peer send --host workstation --to reviewer --message="Review this change
 リモート実行の要求は 0 回で、試験用秘密鍵はメモリにだけ保持しました。
 実際のリモートホストや稼働中エージェントの受け入れ試験ではなく、
 プラットフォーム CI の成功も必要です。
+
+## ローカル Codex ステアリング
+
+session-peer と同じ環境に `steering` extra をインストールしてください。
+このソースは Python 3.11 以降と起動済みのネイティブ Codex 0.174.0
+App Server に対応します。Linux と macOS は非公開ディレクトリの実際の
+Unix ソケット、Windows は IPv4 ループバックの認証付き App Server を使います。
+サーバーのトークンファイルとクライアントの `SESSION_PEER_STEER_TOKEN`
+環境変数に同じ高エントロピーの capability token を設定します。
+トークンファイルはサーバーのアカウントのみが読めるようにし、
+ネイティブ実行ファイルと Codex ホームを指定してください。
+
+検査は観測したサーバーインスタンスとアクティブなターンに対応する
+トークンを返します。有効期間は60秒です。POSIX では標準入力、すべての
+対応プラットフォームでは `--message-file` でメッセージを一件送信できます。
+入力は64 KiBまでです。ドライランは接続とメタデータを確認し、入力送信を
+省きます。App Server はターン情報を返す際に自身の履歴を読む場合があります。
+
+クライアントはメッセージを送る前に接続先のプロセスと実行ファイルを確認します。
+Windows では認証なしの接続が拒否されることを確かめてからトークンを提示します。
+instant-interrupt が有効と観測された場合に利用でき、承認や利用者の操作待ちを
+観測すると拒否します。App Server のポリシーが優先され、送信時にはサーバーが
+アクティブなターンを確認します。
+[App Server のステアリング仕様](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)を参照してください。
+
+`accepted` は指定ターンの要求を App Server が確認したことを表します。
+`unknown` は送信結果を確認できなかった状態です。元の試行を残し、次の操作を
+検討する前に状況を確認してください。プロトコルの期限は12秒で、接続終了にも
+上限があります。ローカルカーネルやファイルシステムの停止により戻りが遅れる
+場合があります。終了コード0は検証または受理、1は拒否または結果不明、2は
+CLI 構文エラーを表します。通常の `send` の配送動作はそのままです。
+
+```sh
+session-peer steer inspect --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --dry-run
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
+```
+
+アップストリームの Windows WebSocket トランスポートは実験的です。このクライアントは固定した Codex バージョンを対象とし、Windows ユーザー、整合性レベル、ログオンセッション、昇格状態が一致してからトークンを提示します。
+
+```powershell
+codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
+session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --message-file message.txt
+```

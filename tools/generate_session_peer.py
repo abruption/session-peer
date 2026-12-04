@@ -46,6 +46,7 @@ SEGMENTS = (
     "handoff_remote.py",
     "sending.py",
     "relay.py",
+    "steering.py",
     "cli.py",
 )
 
