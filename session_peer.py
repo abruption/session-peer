@@ -1075,7 +1075,7 @@ a.ConvertSidToStringSidW.argtypes = [w.LPVOID, c.POINTER(w.LPWSTR)]
 def checked(value):
     if not value: raise OSError('native process inspection failed')
 
-def identity(pid, expected_start=None):
+def identity(pid, expected_start=None, include_image=False):
     handle = k.OpenProcess(0x1000, False, pid)
     checked(handle)
     try:
@@ -1099,7 +1099,9 @@ def identity(pid, expected_start=None):
             try: uid = text.value
             finally: k.LocalFree(c.cast(text, w.HLOCAL))
         finally: k.CloseHandle(token)
-        return {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        result = {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        if include_image: result['image'] = image.value
+        return result
     finally: k.CloseHandle(handle)
 
 def openers(path):
@@ -1121,8 +1123,48 @@ def openers(path):
                 for row in rows[:count.value]]
     finally: rm.RmEndSession(session)
 
+def tcp_peer(value):
+    class TcpRow(c.Structure):
+        _fields_ = [(name, w.DWORD) for name in
+                    ('state', 'local_addr', 'local_port', 'remote_addr', 'remote_port', 'pid')]
+
+    import socket
+    import struct
+    local_port, remote_port = json.loads(value)
+    endpoint = struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]
+    iphlp = c.WinDLL('iphlpapi', use_last_error=True)
+    get_table = iphlp.GetExtendedTcpTable
+    get_table.argtypes = [w.LPVOID, c.POINTER(w.DWORD), w.BOOL, w.ULONG, c.c_int, w.ULONG]
+    get_table.restype = w.DWORD
+    length = w.DWORD()
+    checked(get_table(None, c.byref(length), False, socket.AF_INET, 5, 0) == 122)
+    for _ in range(3):
+        if not 4 <= length.value <= 4 * 1024 * 1024:
+            raise ValueError('TCP table size')
+        buffer = c.create_string_buffer(length.value)
+        status = get_table(buffer, c.byref(length), False, socket.AF_INET, 5, 0)
+        if status == 122: continue
+        checked(status == 0)
+        count = w.DWORD.from_buffer(buffer).value
+        if 4 + count * c.sizeof(TcpRow) > len(buffer):
+            raise ValueError('TCP table row count')
+        rows = (TcpRow * count).from_buffer(buffer, 4)
+        matches = [row.pid for row in rows if row.state == 5 and row.local_addr == endpoint
+                   and row.remote_addr == endpoint and socket.ntohs(row.local_port & 0xffff) == local_port
+                   and socket.ntohs(row.remote_port & 0xffff) == remote_port]
+        if len(matches) != 1: raise ValueError('unverified TCP peer')
+        owner = identity(matches[0], include_image=True)
+        if owner['uid'] != identity(int(sys.argv[3]))['uid']: raise ValueError('TCP peer is not owned')
+        return [owner]
+    raise OSError('TCP table changed during inspection')
+
 try:
-    result = [identity(int(sys.argv[2]))] if sys.argv[1] == 'identity' else openers(sys.argv[2])
+    if sys.argv[1] == 'identity':
+        result = [identity(int(sys.argv[2]))]
+    elif sys.argv[1] == 'steer-tcp-peer':
+        result = tcp_peer(sys.argv[2])
+    else:
+        result = openers(sys.argv[2])
     print(json.dumps(result))
 except Exception:
     sys.exit(1)
@@ -1132,7 +1174,7 @@ except Exception:
 def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value],
+            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value, str(os.getpid())],
             capture_output=True, encoding="utf-8", timeout=DETECT_TIMEOUT,
         )
         if done.returncode or len(done.stdout) > 64 * 1024:
@@ -12478,7 +12520,9 @@ def add_steer_parser(subparsers):
     modes = steering.add_subparsers(dest="steer_mode", required=True)
     for mode in ("inspect", "submit"):
         sub = modes.add_parser(mode, help=f"{mode} against an existing App Server")
-        sub.add_argument("--app-server-socket", required=True, type=Path)
+        endpoint = sub.add_mutually_exclusive_group(required=True)
+        endpoint.add_argument("--app-server-socket", type=Path, help="private Unix socket (Linux and macOS)")
+        endpoint.add_argument("--loopback-port", type=int, help="authenticated 127.0.0.1 WebSocket port (Windows)")
         sub.add_argument("--expected-codex-home", required=True, type=Path)
         sub.add_argument("--codex-bin", required=True, type=Path, help="trusted native server executable")
         sub.add_argument("--to", required=True, metavar="codex:UUID")
@@ -12489,6 +12533,7 @@ def add_steer_parser(subparsers):
             inputs = sub.add_mutually_exclusive_group(required=True)
             inputs.add_argument("--dry-run", action="store_true")
             inputs.add_argument("--stdin", action="store_true", help="read one UTF-8 message from stdin")
+            inputs.add_argument("--message-file", type=Path, help="read one UTF-8 message from a regular file")
 
 
 def local_steer_socket(path: Path) -> tuple[int, int]:
@@ -12501,7 +12546,8 @@ def local_steer_socket(path: Path) -> tuple[int, int]:
             raise SteerRefused("untrusted_socket_directory")
         # A root-owned sticky /tmp may contain a private directory owned by
         # the caller. The socket itself must never sit directly in /tmp.
-        public_tmp = (directory == Path("/tmp") and directory != path.parent and info.st_uid == 0
+        public_tmp = (directory in (Path("/tmp"), Path("/private/tmp"))
+                      and directory != path.parent and info.st_uid == 0
                       and bool(info.st_mode & stat.S_ISVTX))
         if info.st_mode & 0o022 and not public_tmp:
             raise SteerRefused("untrusted_socket_directory")
@@ -12514,6 +12560,8 @@ def local_steer_socket(path: Path) -> tuple[int, int]:
 
 
 def local_steer_peer(sock: socket.socket, binary: Path) -> tuple[str, int, str, int, int]:
+    if sys.platform == "darwin":
+        return darwin_steer_peer(sock, binary)
     size = struct.calcsize("iII")
     pid, uid, _ = struct.unpack("iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, size))
     if pid <= 0 or uid != os.geteuid():
@@ -12532,6 +12580,43 @@ def local_steer_peer(sock: socket.socket, binary: Path) -> tuple[str, int, str, 
     return str(uuid.UUID(boot)), pid, start, actual.st_dev, actual.st_ino
 
 
+def darwin_steer_peer(sock: socket.socket, binary: Path) -> tuple[int, str, int, int]:
+    import ctypes
+
+    pid = connected_inbox_pid(sock)
+    if not pid or pid < 0 or agy_peer_uid(sock) != os.geteuid():
+        raise SteerRefused("server_peer_unverified")
+    start = _process_start_time(pid)
+    proc_pidpath = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True).proc_pidpath
+    proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    proc_pidpath.restype = ctypes.c_int
+    image = ctypes.create_string_buffer(4096)
+    if not start or proc_pidpath(pid, image, len(image)) <= 0:
+        raise SteerRefused("server_process_unverified")
+    actual = Path(os.fsdecode(image.value)).stat()
+    expected = binary.stat()
+    if not stat.S_ISREG(expected.st_mode) or not os.path.samestat(actual, expected):
+        raise SteerRefused("server_executable_mismatch")
+    if _process_start_time(pid) != start:
+        raise SteerRefused("server_process_unverified")
+    return pid, start, actual.st_dev, actual.st_ino
+
+
+def windows_steer_peer(sock: socket.socket, binary: Path) -> tuple[int, str, int, int]:
+    remote, local = sock.getpeername(), sock.getsockname()
+    if remote[0] != "127.0.0.1" or local[0] != "127.0.0.1":
+        raise SteerRefused("non_loopback_server")
+    rows = _windows_process_inspect("steer-tcp-peer", json.dumps([remote[1], local[1]]))
+    if not rows or len(rows) != 1 or not isinstance(rows[0].get("image"), str):
+        raise SteerRefused("server_peer_unverified")
+    owner = rows[0]
+    actual = Path(owner["image"]).stat()
+    expected = binary.stat()
+    if not stat.S_ISREG(expected.st_mode) or not os.path.samestat(actual, expected):
+        raise SteerRefused("server_executable_mismatch")
+    return owner["pid"], owner["startTime"], actual.st_dev, actual.st_ino
+
+
 def steer_process_start(process: Path) -> str:
     with (process / "stat").open("r", encoding="utf-8", errors="replace") as status:
         fields = status.read(8192).rsplit(")", 1)[-1].split()
@@ -12546,9 +12631,17 @@ async def verify_steer_binary(binary: Path, peer: tuple) -> None:
         if (info.st_dev, info.st_ino) != peer[-2:]:
             raise SteerRefused("server_executable_mismatch")
         fd = program.fileno()
+        executable = str(binary)
+        options = {}
+        if sys.platform == "linux":
+            executable = f"/proc/self/fd/{fd}"
+            options["pass_fds"] = (fd,)
+        env = {"PATH": os.defpath, "HOME": profile, "CODEX_HOME": profile,
+               "USERPROFILE": profile, "TEMP": profile, "TMP": profile, "TMPDIR": profile}
+        if sys.platform == "win32" and os.environ.get("SystemRoot"):
+            env["SystemRoot"] = os.environ["SystemRoot"]
         process = await asyncio.create_subprocess_exec(
-            f"/proc/self/fd/{fd}", "--version", pass_fds=(fd,), cwd=profile,
-            env={"PATH": os.defpath, "HOME": profile, "CODEX_HOME": profile},
+            executable, "--version", cwd=profile, env=env, **options,
             stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
         )
@@ -12556,7 +12649,7 @@ async def verify_steer_binary(binary: Path, peer: tuple) -> None:
             try:
                 await process.stdout.readexactly(128)
             except asyncio.IncompleteReadError as output:
-                if (await process.wait() == 0
+                if (await process.wait() == 0 and os.path.samestat(info, binary.stat())
                         and output.partial.strip() == f"codex-cli {STEER_SERVER_VERSION}".encode("ascii")):
                     return
             raise SteerRefused("unsupported_server_version")
@@ -12570,7 +12663,9 @@ async def verify_steer_binary(binary: Path, peer: tuple) -> None:
 
 
 def steer_token_clock() -> int:
-    return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+    return time.monotonic_ns()
 
 
 def steer_token(identity: tuple, issued_at: int) -> str:
@@ -12699,28 +12794,86 @@ def steer_connector():
     return connect
 
 
+
+def steer_file_message(path: Path) -> str:
+    expected = path.lstat()
+    if not stat.S_ISREG(expected.st_mode):
+        raise SteerRefused("message_file_not_regular")
+    with path.open("rb") as source:
+        if not os.path.samestat(expected, os.fstat(source.fileno())):
+            raise SteerRefused("message_file_changed")
+        data = source.read(65537)
+    if len(data) > 65536:
+        raise SteerRefused("message_file_too_large")
+    try:
+        return data.decode("utf-8")
+    except UnicodeError:
+        raise SteerRefused("message_file_invalid_utf8") from None
+
+
+async def require_steer_authentication(port: int, binary: Path, connect, options) -> tuple:
+    from websockets.exceptions import InvalidStatus
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(probe, ("127.0.0.1", port))
+        owner = windows_steer_peer(probe, binary)
+        try:
+            connection = await connect(f"ws://127.0.0.1:{port}/", sock=probe, **options)
+        except InvalidStatus as error:
+            if error.response.status_code != 401:
+                raise SteerRefused("server_authentication_unverified") from None
+            return owner
+        try:
+            await asyncio.wait_for(connection.close(), 0.25)
+        except Exception:
+            pass
+        raise SteerRefused("server_authentication_required")
+
+
 async def run_local_steer(args, target, text, deadline, effect, connect):
-    before = local_steer_socket(args.app_server_socket)
+    windows = sys.platform == "win32"
+    path = args.app_server_socket
+    port = args.loopback_port
+    endpoint = ("tcp", port) if windows else ("unix", str(path), *local_steer_socket(path))
+    address = ("127.0.0.1", port) if windows else str(path)
+    uri = f"ws://127.0.0.1:{port}/" if windows else "ws://localhost/"
+    options = dict(proxy=None, ping_interval=None, compression=None, close_timeout=0.25,
+                   open_timeout=5, max_size=STEER_SOCKET_FRAME_LIMIT)
     connection = None
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+    with socket.socket(socket.AF_INET if windows else socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.setblocking(False)
+
+        def owner():
+            if windows:
+                return windows_steer_peer(sock, args.codex_bin)
+            if local_steer_socket(path) != endpoint[2:]:
+                raise SteerRefused("socket_replaced")
+            return local_steer_peer(sock, args.codex_bin)
 
         async def exchange():
             nonlocal connection
-            await asyncio.get_running_loop().sock_connect(sock, str(args.app_server_socket))
-            peer = local_steer_peer(sock, args.codex_bin)
-            if local_steer_socket(args.app_server_socket) != before:
-                raise SteerRefused("socket_replaced")
+            expected_peer = None
+            headers = None
+            if windows:
+                token = os.environ.get("SESSION_PEER_STEER_TOKEN", "")
+                if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+                    raise SteerRefused("steering_token_required")
+                expected_peer = await require_steer_authentication(port, args.codex_bin, connect, options)
+                headers = {"Authorization": "Bearer " + token}
+            await asyncio.get_running_loop().sock_connect(sock, address)
+            peer = owner()
+            if expected_peer is not None and expected_peer != peer:
+                raise SteerRefused("owner_replaced")
             await verify_steer_binary(args.codex_bin, peer)
-            connection = await connect("ws://localhost/", sock=sock, proxy=None, ping_interval=None,
-                                       compression=None, close_timeout=0.25, open_timeout=5,
-                                       max_size=STEER_SOCKET_FRAME_LIMIT)
+            if owner() != peer:
+                raise SteerRefused("owner_replaced")
+            connection = await connect(uri, sock=sock, additional_headers=headers, **options)
             rpc = SteerRpc(connection)
             turn_id = await inspect_steer_target(rpc, args.expected_codex_home, target)
-            if (local_steer_socket(args.app_server_socket) != before
-                    or local_steer_peer(sock, args.codex_bin) != peer):
+            if owner() != peer:
                 raise SteerRefused("owner_replaced")
-            identity = (STEER_SERVER_VERSION, *before, *peer, str(args.app_server_socket),
+            identity = (STEER_SERVER_VERSION, *endpoint, *peer,
                         str(args.expected_codex_home.resolve(strict=True)), target, turn_id)
             if args.steer_mode == "inspect":
                 return {"status": "validated", "targetToken": steer_token(identity, steer_token_clock()),
@@ -12749,16 +12902,23 @@ async def run_local_steer(args, target, text, deadline, effect, connect):
                 except Exception:
                     pass
 
-
 def cmd_steer(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + STEER_TIMEOUT
     effect = {"attempted": False, "accepted": None}
     interrupted = False
     try:
-        if sys.platform != "linux" or not hasattr(socket, "SO_PEERCRED"):
+        if sys.platform not in ("linux", "darwin", "win32") or (
+                sys.platform == "linux" and not hasattr(socket, "SO_PEERCRED")):
             raise SteerRefused("steering_platform_unsupported")
         if sys.version_info < (3, 11):
             raise SteerRefused("steering_python_unsupported")
+        if sys.platform == "win32":
+            if args.loopback_port is None or not 1 <= args.loopback_port <= 65535:
+                raise SteerRefused("windows_loopback_port_required")
+        elif args.app_server_socket is None:
+            raise SteerRefused("unix_socket_required")
+        if not args.codex_bin.is_absolute():
+            raise SteerRefused("absolute_codex_binary_required")
         try:
             connect = steer_connector()
         except ImportError:
@@ -12775,7 +12935,12 @@ def cmd_steer(args: argparse.Namespace) -> int:
         if args.steer_mode == "submit":
             steer_token_issued_at(args.target_token)
             if not args.dry_run:
-                text = read_handoff_stdin(sys.stdin, deadline, time.monotonic, max_bytes=65536)
+                if args.message_file is not None:
+                    text = steer_file_message(args.message_file)
+                elif sys.platform == "win32":
+                    raise SteerRefused("windows_message_file_required")
+                else:
+                    text = read_handoff_stdin(sys.stdin, deadline, time.monotonic, max_bytes=65536)
                 try:
                     check_message(text, remote=False)
                 except CcPeerError:

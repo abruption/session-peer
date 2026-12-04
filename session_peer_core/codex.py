@@ -856,7 +856,7 @@ a.ConvertSidToStringSidW.argtypes = [w.LPVOID, c.POINTER(w.LPWSTR)]
 def checked(value):
     if not value: raise OSError('native process inspection failed')
 
-def identity(pid, expected_start=None):
+def identity(pid, expected_start=None, include_image=False):
     handle = k.OpenProcess(0x1000, False, pid)
     checked(handle)
     try:
@@ -880,7 +880,9 @@ def identity(pid, expected_start=None):
             try: uid = text.value
             finally: k.LocalFree(c.cast(text, w.HLOCAL))
         finally: k.CloseHandle(token)
-        return {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        result = {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
+        if include_image: result['image'] = image.value
+        return result
     finally: k.CloseHandle(handle)
 
 def openers(path):
@@ -902,8 +904,48 @@ def openers(path):
                 for row in rows[:count.value]]
     finally: rm.RmEndSession(session)
 
+def tcp_peer(value):
+    class TcpRow(c.Structure):
+        _fields_ = [(name, w.DWORD) for name in
+                    ('state', 'local_addr', 'local_port', 'remote_addr', 'remote_port', 'pid')]
+
+    import socket
+    import struct
+    local_port, remote_port = json.loads(value)
+    endpoint = struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]
+    iphlp = c.WinDLL('iphlpapi', use_last_error=True)
+    get_table = iphlp.GetExtendedTcpTable
+    get_table.argtypes = [w.LPVOID, c.POINTER(w.DWORD), w.BOOL, w.ULONG, c.c_int, w.ULONG]
+    get_table.restype = w.DWORD
+    length = w.DWORD()
+    checked(get_table(None, c.byref(length), False, socket.AF_INET, 5, 0) == 122)
+    for _ in range(3):
+        if not 4 <= length.value <= 4 * 1024 * 1024:
+            raise ValueError('TCP table size')
+        buffer = c.create_string_buffer(length.value)
+        status = get_table(buffer, c.byref(length), False, socket.AF_INET, 5, 0)
+        if status == 122: continue
+        checked(status == 0)
+        count = w.DWORD.from_buffer(buffer).value
+        if 4 + count * c.sizeof(TcpRow) > len(buffer):
+            raise ValueError('TCP table row count')
+        rows = (TcpRow * count).from_buffer(buffer, 4)
+        matches = [row.pid for row in rows if row.state == 5 and row.local_addr == endpoint
+                   and row.remote_addr == endpoint and socket.ntohs(row.local_port & 0xffff) == local_port
+                   and socket.ntohs(row.remote_port & 0xffff) == remote_port]
+        if len(matches) != 1: raise ValueError('unverified TCP peer')
+        owner = identity(matches[0], include_image=True)
+        if owner['uid'] != identity(int(sys.argv[3]))['uid']: raise ValueError('TCP peer is not owned')
+        return [owner]
+    raise OSError('TCP table changed during inspection')
+
 try:
-    result = [identity(int(sys.argv[2]))] if sys.argv[1] == 'identity' else openers(sys.argv[2])
+    if sys.argv[1] == 'identity':
+        result = [identity(int(sys.argv[2]))]
+    elif sys.argv[1] == 'steer-tcp-peer':
+        result = tcp_peer(sys.argv[2])
+    else:
+        result = openers(sys.argv[2])
     print(json.dumps(result))
 except Exception:
     sys.exit(1)
@@ -913,7 +955,7 @@ except Exception:
 def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
     try:
         done = subprocess.run(
-            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value],
+            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value, str(os.getpid())],
             capture_output=True, encoding="utf-8", timeout=DETECT_TIMEOUT,
         )
         if done.returncode or len(done.stdout) > 64 * 1024:

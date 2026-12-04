@@ -90,12 +90,30 @@ class SteeringCommand(unittest.TestCase):
         return code, json.loads(output.getvalue())
 
     def test_unsupported_platform_refuses_before_connect(self):
-        with mock.patch.object(peer.sys, "platform", "win32"), mock.patch.object(peer, "run_local_steer") as run:
+        with mock.patch.object(peer.sys, "platform", "freebsd"), mock.patch.object(peer, "run_local_steer") as run:
             code, result = self.invoke(["steer", "inspect", *FLAGS])
         run.assert_not_called()
         self.assertEqual(code, 1)
         self.assertEqual(result["reason"], "steering_platform_unsupported")
         self.assertIs(result["submitted"], False)
+
+    @unittest.skipUnless(sys.version_info >= (3, 11), "steering Python baseline")
+    def test_windows_needs_loopback_port_before_connect(self):
+        with mock.patch.object(peer.sys, "platform", "win32"), \
+                mock.patch.object(peer, "run_local_steer") as run:
+            code, result = self.invoke(["steer", "inspect", *FLAGS])
+        run.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertEqual(result["reason"], "windows_loopback_port_required")
+
+    def test_steering_message_file_requires_bounded_utf8(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "message.txt"
+            path.write_bytes("fixture\n".encode("utf-8"))
+            self.assertEqual(peer.steer_file_message(path), "fixture\n")
+            path.write_bytes(b"x" * 65537)
+            with self.assertRaisesRegex(peer.SteerRefused, "message_file_too_large"):
+                peer.steer_file_message(path)
 
     def test_older_python_refuses_before_optional_import(self):
         with mock.patch.object(peer.sys, "platform", "linux"), \

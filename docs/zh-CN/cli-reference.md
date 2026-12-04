@@ -834,30 +834,36 @@ known-hosts 文件。多台主机可共用同一密钥，因此它不证明唯�
 
 ## 本地 Codex 转向
 
-本源码为 Linux、Python 3.11 或更新版本，以及已启动的原生 Codex 0.174.0
-App Server 提供显式启用的 `steer` 命令。请在 session-peer 的同一环境中
-安装 `steering` extra。选择私有目录中的实际 Unix 套接字和可信的服务器
-可执行文件，两次操作使用相同的选项。检查操作会返回绑定到观察到的服务器
-实例和活动轮次的短期目标令牌。
+在 session-peer 的同一环境中安装 `steering` extra。本源码支持 Python 3.11
+或更新版本，以及已启动的原生 Codex 0.174.0 App Server。Linux 和 macOS
+使用私有目录中的实际 Unix 套接字，Windows 使用绑定到 IPv4 回环地址的已认证
+App Server。请在服务器令牌文件与客户端的 `SESSION_PEER_STEER_TOKEN`
+环境变量中设置相同的高熵 capability token。令牌文件应仅供服务器账户读取，
+并指定原生可执行文件与 Codex 主目录。
 
-从标准输入提交一条消息。试运行会执行本地连接和元数据检查，包括验证服务器
-和令牌，并省略输入提交。App Server 返回轮次元数据时可能读取自己的历史。
-`accepted` 表示 App Server 确认了针对该轮次的请求。
-`unknown` 表示无法确认提交结果。请保留原有尝试，并在考虑后续操作前手动
-确认状态。普通 `send` 维持原有交付行为。
+检查操作返回绑定到观察到的服务器实例和活动轮次的令牌，有效期为60秒。
+POSIX 可从标准输入提交一条消息，所有受支持的平台均可使用 `--message-file`。
+输入上限为64 KiB。试运行检查连接和元数据，并省略输入提交。App Server 返回
+轮次元数据时可能读取自身历史。
 
-命令要求观察到 instant-interrupt 已启用，若观察到正在等待审批或用户交互，
-就会拒绝。App Server 策略仍然有效，提交时由服务器检查轮次是否匹配。
-请参阅 [App Server 转向协议](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)。
+客户端在发送消息前验证连接对端的进程和可执行文件。Windows 会先验证服务器
+拒绝未认证的连接，再提交令牌。命令要求观察到 instant-interrupt 已启用；
+观察到审批或用户交互等待时会拒绝。App Server 策略仍然有效，提交时由服务器
+检查活动轮次。请参阅 [App Server 转向协议](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)。
 
-此候选版本检查对端可执行文件及其版本，并在操作观察到的轮次之前重新检查
-套接字和服务器所有者。令牌在60秒后过期，并且不授予权限。输入上限为
-64 KiB。协议截止时间为12秒，连接关闭也有时限。本地内核或文件系统
-停顿可能延迟返回。退出码0表示验证或接受，1表示拒绝或结果未知，
-2表示CLI语法错误。
+`accepted` 表示 App Server 确认了针对该轮次的请求。`unknown` 表示无法确认
+提交结果。请保留原有尝试，并在考虑后续操作之前检查状态。协议截止时间为12秒，
+连接关闭也有时限。本地内核或文件系统停顿可能延迟返回。退出码0表示验证或接受，
+1表示拒绝或结果未知，2表示CLI语法错误。普通 `send` 维持原有交付行为。
 
 ```sh
 session-peer steer inspect --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --dry-run
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
+```
+
+```powershell
+codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
+session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --message-file message.txt
 ```

@@ -1311,35 +1311,44 @@ also pass.
 
 ## Local Codex steering
 
-This source provides the opt-in `steer` command for Linux, Python 3.11 or
-later, and an already-running native Codex 0.174.0 App Server. Install the
-`steering` extra into the same environment as session-peer. Select the
-physical Unix socket in its private directory and the trusted server binary.
-Use the same options for both operations. The inspection returns a
-short-lived target token for the observed server instance and active turn.
+Install the `steering` extra into the same environment as session-peer. This
+source supports Python 3.11 or later and an already-running native Codex
+0.174.0 App Server. Linux and macOS use a physical Unix socket in a private
+directory. Windows uses an authenticated App Server bound to IPv4 loopback.
+Set the same high-entropy capability token in the server's token file and the
+client's `SESSION_PEER_STEER_TOKEN` environment variable. Keep the file private
+to the account running the server. Supply the native executable and Codex home.
 
-Submit one message via stdin. A dry run performs the local connection and
-metadata checks, including the server and token checks, without sending an
-input. The App Server may read its own history to provide turn metadata.
+Inspection returns a token for the observed server instance and active turn.
+It expires after 60 seconds. Submit one message by standard input on POSIX or
+with `--message-file` on any supported platform. Input is limited to 64 KiB.
+Dry run performs the connection and metadata checks and skips input submission.
+The App Server may read its own history to provide turn metadata.
+
+The client checks the connected server process and executable before sending a
+message. Windows also checks that the listener refuses an unauthenticated
+connection before presenting the bearer token. The command requires the
+observed instant-interrupt capability and rejects an observed pending approval
+or user interaction. App Server policy remains authoritative, and the server
+checks the active turn at submission. See the
+[App Server steering contract](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn).
+
 `accepted` means the App Server confirmed the request against that turn.
-`unknown` means the submission outcome could not be confirmed. Preserve the
-original attempt and inspect manually before considering another operation.
-Ordinary `send` retains its existing delivery behavior.
-
-The command requires the observed instant-interrupt capability and rejects
-an observed pending approval or user interaction. App Server policy remains
-authoritative, and turn matching is checked by the server on submission.
-See the [App Server steering contract](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn).
-
-The pre-release source checks the peer executable and its version, and rechecks the
-socket and owner before operating on the observed turn. Tokens expire after
-60 seconds and do not grant authorization. Input is limited to 64 KiB.
-Protocol work has a 12-second deadline and bounded close cleanup. A local
-kernel or filesystem stall can delay return. Exit status 0 denotes validation
-or acceptance, 1 refusal or uncertainty, and 2 malformed CLI syntax.
+`unknown` means the outcome could not be confirmed. Preserve the original
+attempt and inspect it before considering another operation. Protocol work has
+a 12-second deadline and bounded close cleanup. A local kernel or filesystem
+stall can delay return. Exit code 0 denotes validation or acceptance, 1 refusal
+or uncertainty, and 2 malformed CLI syntax. Ordinary `send` retains its
+existing delivery behavior.
 
 ```sh
 session-peer steer inspect --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --dry-run
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
+```
+
+```powershell
+codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
+session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --message-file message.txt
 ```
