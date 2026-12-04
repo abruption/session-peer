@@ -1086,6 +1086,7 @@ def identity(pid, expected_start=None, include_image=False):
         image, size = c.create_unicode_buffer(32768), w.DWORD(32768)
         checked(k.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)))
         token = w.HANDLE()
+        elevated = None
         checked(a.OpenProcessToken(handle, 8, c.byref(token)))
         try:
             needed = w.DWORD()
@@ -1098,9 +1099,16 @@ def identity(pid, expected_start=None, include_image=False):
             checked(a.ConvertSidToStringSidW(sid, c.byref(text)))
             try: uid = text.value
             finally: k.LocalFree(c.cast(text, w.HLOCAL))
+            if include_image:
+                elevation = w.DWORD()
+                checked(a.GetTokenInformation(token, 20, c.byref(elevation),
+                                              c.sizeof(elevation), c.byref(needed)))
+                elevated = bool(elevation.value)
         finally: k.CloseHandle(token)
         result = {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
-        if include_image: result['image'] = image.value
+        if include_image:
+            result['image'] = image.value
+            result['elevated'] = elevated
         return result
     finally: k.CloseHandle(handle)
 
@@ -1154,7 +1162,9 @@ def tcp_peer(value):
                    and socket.ntohs(row.remote_port & 0xffff) == remote_port]
         if len(matches) != 1: raise ValueError('unverified TCP peer')
         owner = identity(matches[0], include_image=True)
-        if owner['uid'] != identity(int(sys.argv[3]))['uid']: raise ValueError('TCP peer is not owned')
+        current = identity(int(sys.argv[3]), include_image=True)
+        if owner['uid'] != current['uid'] or owner['elevated'] != current['elevated']:
+            raise ValueError('TCP peer has a different security context')
         return [owner]
     raise OSError('TCP table changed during inspection')
 
