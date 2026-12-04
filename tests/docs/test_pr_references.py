@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / ".github/scripts/check_pr_references.py"
-WORKFLOW = ROOT / ".github/workflows/pr-reference-warning.yml"
+WORKFLOW = ROOT / ".github/workflows/pr-reference-check.yml"
 spec = importlib.util.spec_from_file_location("check_pr_references", SCRIPT)
 checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
@@ -106,17 +106,18 @@ class PrReferences(unittest.TestCase):
 
     def test_workflow_uses_only_trusted_base_code_and_read_only_permissions(self):
         text = WORKFLOW.read_text()
-        self.assertIn("pull_request_target:", text)
+        self.assertIn("  pull_request:\n", text)
+        self.assertNotIn("pull_request_target:", text)
         self.assertIn("branches: [main]", text)
         self.assertIn("types: [opened, edited, reopened, synchronize]", text)
-        self.assertIn("ref: ${{ github.sha }}", text)
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", text)
         self.assertIn("persist-credentials: false", text)
         self.assertEqual(["contents: read"], re.findall(r"^  ([a-z-]+: (?:read|write))$", text, re.M))
         self.assertNotRegex(text, r"(?m)^\s+[a-z-]+:\s*write\b")
         self.assertNotRegex(text, r"(?m)^\s*permissions:\s*write-all\b")
         self.assertNotIn("secrets.", text)
         self.assertNotIn("pull_request.head", text)
-        self.assertNotIn("pull_request.base.sha", text)
+        self.assertNotIn("github.sha", text)
         self.assertNotIn("pull_request.body", text)
         self.assertNotIn("refs/pull", text)
         self.assertIn("run: python3 .github/scripts/check_pr_references.py", text)

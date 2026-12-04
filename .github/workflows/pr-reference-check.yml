@@ -1,7 +1,7 @@
 name: PR reference warning
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, edited, reopened, synchronize]
 
@@ -13,11 +13,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Run code from the trusted default-branch workflow commit, never the PR head.
-      # A newly introduced checker first runs after it is merged into main.
+      # Load the checker from the base commit. The PR body is event data.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - name: Warn about ambiguous closing references
         # The script reads the event JSON as data; no body text enters the shell.
