@@ -84,6 +84,10 @@ python3 experiments/codex_steering/steer.py --experimental-steering \
 python3 -m unittest discover -s experiments/codex_steering -v
 ```
 
+On native Windows, discovery runs the portable offline tests and skips the
+five POSIX cases covering Unix socket paths, ownership, permissions, and
+process-group cleanup.
+
 Native fixture execution is a separate opt-in command documented with its
 results. It never silently changes a feature/config in an existing daemon.
 

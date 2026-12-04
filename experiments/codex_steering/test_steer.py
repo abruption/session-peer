@@ -194,6 +194,7 @@ class RpcResponseContract(unittest.TestCase):
             self.assertNotIn('private', out.getvalue())
             self.assertEqual(sum(r['method'] == 'turn/steer' for r in rpc.socket.calls), 1)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX socket ownership checks")
     def test_initialize_rejects_non_string_version_without_traceback(self):
         client = SimpleNamespace(unix_connect=mock.MagicMock())
         for agent in (None, {}, [], 1):
@@ -315,11 +316,13 @@ class Contract(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "absolute"):
             Rpc("relative.sock").__enter__()
 
+    @unittest.skipUnless(os.name == "posix", "POSIX absolute socket path")
     def test_missing_socket_no_connection(self):
         with mock.patch.object(Path, "lstat", side_effect=FileNotFoundError()):
             with self.assertRaises(FileNotFoundError):
                 Rpc("/dummy/missing.sock").__enter__()
 
+    @unittest.skipUnless(os.name == "posix", "POSIX socket ownership checks")
     def test_socket_owner_refused(self):
         value = SimpleNamespace(st_uid=os.getuid() + 1, st_mode=stat.S_IFSOCK | 0o600)
         with mock.patch.object(Path, "lstat", return_value=value), \
@@ -327,6 +330,7 @@ class Contract(unittest.TestCase):
             with self.assertRaisesRegex(Refused, "owned_socket"):
                 Rpc("/dummy/app.sock").__enter__()
 
+    @unittest.skipUnless(os.name == "posix", "POSIX socket permission checks")
     def test_socket_mode_refused(self):
         value = SimpleNamespace(st_uid=os.getuid(), st_mode=stat.S_IFSOCK | 0o666)
         with mock.patch.object(Path, "lstat", return_value=value), \
