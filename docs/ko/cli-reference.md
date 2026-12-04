@@ -1204,3 +1204,36 @@ session-peer send --host workstation --to reviewer --message="Review this change
 전용 루프백 서버에 대한 실제 OpenSSH 연결을 포함합니다. 잘못된 지문에서는
 인증·원격 실행 요청이 0회였으며 시험용 비밀 키는 메모리에만 두었습니다.
 실제 원격 호스트나 실행 중인 에이전트의 검증은 아니며 플랫폼 CI도 필요합니다.
+
+## 로컬 Codex 스티어링
+
+이 소스는 Linux, Python 3.11 이상, 이미 실행 중인 네이티브 Codex 0.174.0
+App Server를 대상으로 opt-in `steer` 명령을 제공해요. session-peer와 같은
+환경에 `steering` extra를 설치하세요. 비공개 디렉터리의 실제 Unix 소켓과
+신뢰하는 서버 실행 파일을 지정하고 두 명령에 같은 옵션을 사용하세요.
+검사는 관측한 서버 인스턴스와 활성 턴에 묶인 단기 대상 토큰을 반환해요.
+
+표준 입력으로 메시지 한 건을 제출하세요. 건식 실행은 서버와 토큰을 확인하는
+등 연결·메타데이터 검사를 수행하고 입력 제출은 생략해요. App Server는 턴
+메타데이터를 응답할 때 자체 이력을 읽을 수 있어요.
+`accepted`는 App Server가 해당 턴에 대한 요청을 확인했다는 뜻이에요.
+`unknown`은 제출 결과를 확인할 수 없다는 뜻이에요. 원래 시도를 보존하고
+다른 조작을 고려하기 전에 상태를 직접 확인하세요. 일반 `send`는 기존
+전달 동작을 유지해요.
+
+명령은 instant-interrupt 기능이 활성으로 관측되어야 하며, 승인 또는 사용자
+상호작용 대기가 관측되면 거부해요. App Server 정책이 우선이며 제출 때
+턴 일치는 서버가 검사해요. [App Server 스티어링 계약](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)을 참고하세요.
+
+이 릴리스 후보는 연결 상대의 실행 파일과 버전을 검사하고, 관측한 턴을
+조작하기 전에 소켓과 서버 소유자를 다시 확인해요. 토큰은 60초 뒤 만료되며
+권한을 부여하지 않아요. 입력 상한은 64 KiB예요. 프로토콜 기한은 12초이며
+연결 종료도 시간을 제한해요. 로컬 커널 또는 파일시스템 지연은 반환을
+늦출 수 있어요. 종료 코드 0은 검증 또는 수락, 1은 거부 또는 결과 불명,
+2는 CLI 구문 오류예요.
+
+```sh
+session-peer steer inspect --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --dry-run
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
+```

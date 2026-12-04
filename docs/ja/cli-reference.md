@@ -1223,3 +1223,38 @@ session-peer send --host workstation --to reviewer --message="Review this change
 リモート実行の要求は 0 回で、試験用秘密鍵はメモリにだけ保持しました。
 実際のリモートホストや稼働中エージェントの受け入れ試験ではなく、
 プラットフォーム CI の成功も必要です。
+
+## ローカル Codex ステアリング
+
+このソースでは、Linux、Python 3.11 以降、起動済みのネイティブ Codex
+0.174.0 App Server 向けに、明示的に使う `steer` コマンドを提供します。
+session-peer と同じ環境に `steering` extra をインストールしてください。
+非公開ディレクトリの実際の Unix ソケットと信頼できるサーバーバイナリを
+選び、両方の操作に同じオプションを指定します。検査は観測したサーバーと
+アクティブなターンに対応する短命のターゲットトークンを返します。
+
+標準入力からメッセージを一件送信します。ドライランは接続、サーバーと
+トークンの照合、およびメタデータ検査のみを行います。App Server は
+ターン情報を返すときに自身の履歴を読む場合があります。
+`accepted` は指定ターンの要求を App Server が確認したことを表します。
+`unknown` は送信結果を確認できなかった状態です。元の送信を記録し、
+次の操作を検討する前に状況を確認してください。通常の `send` の
+配送動作はそのままです。
+
+instant-interrupt が有効と確認できる場合のみ利用でき、承認または利用者の
+操作待ちを観測すると拒否します。App Server のポリシーが優先され、
+ターンの照合は送信時にサーバーが行います。
+[App Server のステアリング仕様](https://learn.chatgpt.com/docs/app-server#steer-an-active-turn)を参照してください。
+
+このリリース候補では、接続先の実行ファイルとバージョンを確認し、観測した
+ターンを操作する前にソケットとサーバー所有者を再確認します。
+トークンの有効期間は60秒で、認可の役割はありません。入力は64 KiBまでです。
+プロトコルの期限は12秒で、接続終了にも上限があります。ローカルカーネルや
+ファイルシステムの停止により戻りが遅れる場合があります。終了コード0は
+検証または受理、1は拒否または結果不明、2はCLI構文エラーを表します。
+
+```sh
+session-peer steer inspect --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --dry-run
+session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
+```
