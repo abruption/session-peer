@@ -31,9 +31,12 @@ class Rejected(Refused):
 class Rpc:
     LIMIT = 1024 * 1024
 
-    def __init__(self, path, timeout=10, *, deadline=None):
+    def __init__(self, path, timeout=10, *, deadline=None, expected_version="0.159.2"):
+        if not isinstance(expected_version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", expected_version):
+            raise Refused("invalid_expected_version")
         self.path, self.timeout = Path(path), timeout
         self.deadline = deadline
+        self.expected_version = expected_version
         self.close_failed = False
         self.sequence = 0
         self.events = []
@@ -76,7 +79,10 @@ class Rpc:
                 "capabilities": {"experimentalApi": True},
             })
             agent = self.info.get("userAgent")
-            if not isinstance(agent, str) or not re.match(r"(?:codex-tui|codex_cli_rs|codex-cli|session_peer_steer_experiment)/0\.159\.2(?:\s|$)", agent):
+            brand = r"(?:codex-tui|codex_cli_rs|codex-cli|session_peer_steer_experiment)/"
+            if not isinstance(agent, str) or not re.match(
+                brand + re.escape(self.expected_version) + r"(?:\s|$)", agent
+            ):
                 raise Refused("unsupported_server_version")
             self.write({"method": "initialized"})
             return self

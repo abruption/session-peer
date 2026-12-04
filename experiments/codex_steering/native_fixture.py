@@ -19,6 +19,9 @@ from pathlib import Path
 from steer import Rpc, Refused, Rejected, pages, steer
 
 
+FIXTURE_VERSIONS = ("0.159.2", "0.173.0")
+
+
 def remaining(deadline, maximum):
     budget = deadline - time.monotonic()
     if budget <= 0:
@@ -33,7 +36,7 @@ def wait_with_budget(event, seconds, deadline):
     return result
 
 
-def native_version():
+def native_version(expected=FIXTURE_VERSIONS[0]):
     executable = shutil.which("codex")
     if executable is None:
         raise RuntimeError("fixture_executable_missing")
@@ -41,7 +44,7 @@ def native_version():
         version = subprocess.check_output([executable, "--version"], text=True, timeout=5).strip()
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("fixture_version_deadline") from exc
-    if version != "codex-cli 0.159.2":
+    if version != "codex-cli " + expected:
         raise RuntimeError("unsupported_fixture_version")
     return executable, version
 
@@ -173,14 +176,26 @@ def kill_owned(process):
     assert not any(line.strip() and not line.strip().startswith("Z") for line in check.stdout.splitlines())
 
 
-def run_case(executable, root, mode, enabled):
+def require_refusal(reason, action, *args, **kwargs):
+    try:
+        action(*args, **kwargs)
+    except Refused as error:
+        if str(error) != reason:
+            raise
+    else:
+        raise AssertionError("fixture_expected_refusal")
+
+
+def run_case(executable, root, mode, enabled, *, version=FIXTURE_VERSIONS[0], repetition=1):
     t0 = time.monotonic()
     deadline = t0 + 45
     case = root / (mode + ("-on" if enabled else "-off"))
     case.mkdir(mode=0o700)
-    home, cwd = case / "home", case / "cwd"
+    home, cwd, os_profile, scratch = (case / name for name in ("home", "cwd", "os-profile", "tmp"))
     home.mkdir(mode=0o700)
     cwd.mkdir(mode=0o700)
+    os_profile.mkdir(mode=0o700)
+    scratch.mkdir(mode=0o700)
     sock = case / "app.sock"
     provider = Provider(deadline)
     port = provider.server.server_address[1]
@@ -203,14 +218,18 @@ supports_websockets = false
 '''
     (home / "config.toml").write_text(config)
     (home / "config.toml").chmod(0o600)
-    env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL")}
-    env["CODEX_HOME"] = str(home)
+    executable = Path(executable).resolve(strict=True)
+    env = {"PATH": os.pathsep.join((str(executable.parent), os.defpath)), "HOME": str(os_profile),
+           "CODEX_HOME": str(home), "TMPDIR": str(scratch),
+           "LANG": os.environ.get("LANG", "C.UTF-8")}
     process = None
     physical = None
     deadline_hit = threading.Event()
     watchdog_done = threading.Event()
     watchdog_errors = []
     watcher = None
+    observer = None
+    phase = "startup"
     try:
         process = subprocess.Popen([executable, "app-server", "--listen", "unix://" + str(sock)],
                                    cwd=cwd, env=env, stdin=subprocess.DEVNULL,
@@ -223,7 +242,7 @@ supports_websockets = false
         while not sock.exists():
             time.sleep(remaining(startup_deadline, 0.05))
         physical = sock.resolve()
-        observer = Rpc(sock, timeout=10, deadline=deadline)
+        observer = Rpc(sock, timeout=10, deadline=deadline, expected_version=version)
         with observer:
             target = observer.call("thread/start", {
                 "cwd": str(cwd), "model": "gpt-6.1-sol", "sandbox": "read-only",
@@ -233,28 +252,23 @@ supports_websockets = false
                 "input": [{"type": "text", "text": "INITIAL-STEER247 synthetic protocol scenario"}]})["turn"]["id"]
             observer.wait_event(lambda e: e.get("method") == "item/agentMessage/delta"
                                 and "ORIGINAL-PREFIX" in e.get("params", {}).get("delta", ""))
-            with Rpc(sock, timeout=10, deadline=deadline) as sender:
+            phase = "preflight"
+            with Rpc(sock, timeout=10, deadline=deadline, expected_version=version) as sender:
                 flag_rows = list(pages(sender, "experimentalFeature/list", {"threadId": target}))
                 flag = next(f["enabled"] for f in flag_rows if f["name"] == "instant_interrupt")
                 assert flag is enabled, "feature_snapshot_mismatch"
-                for target_id, home_path in ((target, str(home) + "-wrong"),
-                                            ("00000000-0000-4000-8000-000000000001", str(home))):
-                    try:
-                        steer(sender, target_id, turn, "MUST-NOT-ACCEPT-247",
-                              expected_home=home_path, opt_in=True)
-                    except Refused:
-                        pass
-                    else:
-                        raise AssertionError("identity_guard_failed")
+                for reason, target_id, home_path in (
+                    ("server_home_mismatch", target, str(home) + "-wrong"),
+                    ("target_not_loaded", "00000000-0000-0000-0000-000000000001", str(home)),
+                ):
+                    require_refusal(reason, steer, sender, target_id, turn, "MUST-NOT-ACCEPT-247",
+                                    expected_home=home_path, opt_in=True)
                 if not enabled:
-                    try:
-                        steer(sender, target, turn, "MUST-NOT-ACCEPT-247", expected_home=str(home),
-                              opt_in=True, require_instant=True)
-                    except Refused:
-                        pass
-                    else:
-                        raise AssertionError("disabled_instant_accepted")
+                    require_refusal("instant_interrupt_not_enabled_or_verified", steer, sender, target,
+                                    turn, "MUST-NOT-ACCEPT-247", expected_home=str(home),
+                                    opt_in=True, require_instant=True)
                 # Wrong expected turn must reject before any input; no retry.
+                phase = "negative_control"
                 try:
                     sender.call("turn/steer", {"threadId": target, "expectedTurnId": "wrong-turn-id",
                         "input": [{"type": "text", "text": "MUST-NOT-ACCEPT-247"}]})
@@ -263,6 +277,7 @@ supports_websockets = false
                 else:
                     raise AssertionError("wrong_turn_accepted")
                 submitted_at = time.monotonic()
+                phase = "submission_attempted"
                 if mode == "steer":
                     result = steer(sender, target, turn, "UPDATE-STEER247 synthetic direction change",
                                    expected_home=str(home), opt_in=True, require_instant=enabled)
@@ -272,6 +287,7 @@ supports_websockets = false
                     sender.call("thread/queue/add", {"threadId": target,
                         "clientUserMessageId": str(__import__("uuid").uuid4()),
                         "input": [{"type": "text", "text": "UPDATE-STEER247 synthetic queued follow-up"}]})
+                phase = "submission_accepted"
                 before_release = wait_with_budget(provider.second,
                     5 if mode == "steer" and enabled else 0.75, deadline)
                 expected = mode == "steer" and enabled
@@ -292,14 +308,8 @@ supports_websockets = false
                 assert provider.requests == [{"newInput": False, "rejectedInput": False},
                                              {"newInput": True, "rejectedInput": False}]
                 assert provider.unexpected_paths == 0
-                # Completed turn refuses steering; there is no queued fallback.
-                try:
-                    steer(sender, target, completion_turn, "DO-NOT-SEND-AFTER-COMPLETION",
-                          expected_home=str(home), opt_in=True)
-                except Refused:
-                    pass
-                else:
-                    raise AssertionError("idle_steer_accepted")
+                require_refusal("target_not_active", steer, sender, target, completion_turn,
+                                "DO-NOT-SEND-AFTER-COMPLETION", expected_home=str(home), opt_in=True)
                 assert len(provider.requests) == 2
             result = {"mode": mode, "instantInterrupt": enabled, "pass": True,
                       "secondRequestBeforeRelease": before_release,
@@ -310,8 +320,11 @@ supports_websockets = false
                       "missingTargetRejected": True, "elapsedMs": round((time.monotonic() - t0) * 1000, 2)}
         remaining(deadline, 1)
         return result
-    except Refused as exc:
-        if str(exc) == "unsupported_server_version" and hasattr(observer, "info"):
+    except Exception as exc:
+        print(json.dumps({"mode": mode, "instantInterrupt": enabled, "repetition": repetition,
+                          "failedPhase": phase,
+                          "failureType": type(exc).__name__}), flush=True)
+        if isinstance(exc, Refused) and str(exc) == "unsupported_server_version" and hasattr(observer, "info"):
             brand = observer.info.get("userAgent", "").split(" ", 1)[0]
             print(json.dumps({"fixtureSetupFailed": True, "nativeBrand": brand}), flush=True)
         raise
@@ -343,8 +356,9 @@ def main():
     p.add_argument("--run-native-fixture", action="store_true", required=True)
     p.add_argument("--temp-root", required=True)
     p.add_argument("--repetitions", type=int, default=1, choices=range(1, 6))
+    p.add_argument("--native-version", choices=FIXTURE_VERSIONS, default=FIXTURE_VERSIONS[0])
     args = p.parse_args()
-    executable, version = native_version()
+    executable, version = native_version(args.native_version)
     # tempfile is strictly within the operator-selected approved scratch root.
     with tempfile.TemporaryDirectory(prefix="codex-steer247-", dir=args.temp_root) as tmp:
         root = Path(tmp)
@@ -352,7 +366,8 @@ def main():
             repeat_root = root / str(repetition)
             repeat_root.mkdir(mode=0o700)
             for mode, enabled in (("queue", False), ("queue", True), ("steer", False), ("steer", True)):
-                print(json.dumps(dict(run_case(executable, repeat_root, mode, enabled),
+                print(json.dumps(dict(run_case(executable, repeat_root, mode, enabled,
+                                               version=args.native_version, repetition=repetition),
                                       repetition=repetition)), flush=True)
     print(json.dumps({"complete": True, "nativeVersion": version, "cases": 4 * args.repetitions,
                       "temporaryHomesRemoved": True, "credentialsUsed": False}), flush=True)

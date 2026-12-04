@@ -40,6 +40,13 @@ class FixtureBudget(unittest.TestCase):
                 fixture.native_version()
         probe.assert_not_called()
 
+    def test_newer_native_version_requires_explicit_fixture_selection(self):
+        with mock.patch.object(fixture.shutil, "which", return_value="/fake/codex"), \
+                mock.patch.object(fixture.subprocess, "check_output", return_value="codex-cli 0.173.0"):
+            with self.assertRaisesRegex(RuntimeError, "^unsupported_fixture_version$"):
+                fixture.native_version()
+            self.assertEqual(fixture.native_version("0.173.0"), ("/fake/codex", "codex-cli 0.173.0"))
+
     def test_delayed_waits_share_one_budget(self):
         clock = [10.0]
         event = mock.Mock()

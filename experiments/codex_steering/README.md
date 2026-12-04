@@ -92,6 +92,12 @@ python3 experiments/codex_steering/native_fixture.py --run-native-fixture \
   --temp-root /approved-private-scratch --repetitions 3
 ```
 
+To repeat the same matrix on the 0.173.0 research baseline, add
+`--native-version 0.173.0` and use that exact installed Codex binary. The
+fixture matches the executable and the observed App Server version separately.
+The standalone experimental sender keeps its 0.159.2 version requirement.
+See [the 0.173.0 results](RESULTS.md#codex-01730-linux-repeat).
+
 References (reviewed 2026-10-01):
 [changelog](https://learn.chatgpt.com/docs/changelog),
 [App Server](https://learn.chatgpt.com/docs/app-server).

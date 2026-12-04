@@ -129,3 +129,28 @@ the `/btw` UI-open vs server-loaded lifetime issue in #245 / Draft #246.
 
 References: [official changelog](https://learn.chatgpt.com/docs/changelog),
 [App Server](https://learn.chatgpt.com/docs/app-server).
+
+## Codex 0.173.0 Linux repeat
+
+On Linux aarch64 (Python 3.12.3, websockets 17.1), the native 0.173.0 fixture
+ran three repetitions of the four-case matrix against the loopback synthetic
+Responses endpoint. Each case started a fresh owner with a fixture-only
+profile and checked its observed feature state before the experimental send.
+The original 0.75-second negative window and five-second positive threshold
+were retained.
+
+| Input path | Instant flag | Before first gate release | Completed turn |
+| --- | --- | --- | --- |
+| queue | off | 0/3 | New turn |
+| queue | on | 0/3 | New turn |
+| steer | off | 0/3 | Original turn |
+| steer | on | 3/3 | Original turn |
+
+The ON steering second request arrived in 27.79–28.62 ms after the fixture's
+submission point. All 12 cells observed the synthetic response and a second
+request containing the updated-input marker, with no negative-control marker
+present. The native wrong-turn rejection and the client-side idle, home and
+absent-target refusals were checked individually in each case. The timing
+gates are unchanged; the child account and scratch isolation differ. The measurements establish ordering for this fixture.
+They do not cover hosted providers, active code-mode waits, shared owner
+discovery, macOS/Windows/SSH, or an authenticated application ACK.
