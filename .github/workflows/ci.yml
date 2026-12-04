@@ -435,11 +435,12 @@ jobs:
   release-gate:
     name: release gate
     if: ${{ always() }}
-    needs: [relay-control, test, docs, package, shell, install-smoke, mcp, relay, dependency-audit]
+    needs: [native-steering, relay-control, test, docs, package, shell, install-smoke, mcp, relay, dependency-audit]
     runs-on: ubuntu-latest
     steps:
       - name: Require every release-critical job
         env:
+          NATIVE_STEERING: ${{ needs.native-steering.result }}
           RELAY_CONTROL: ${{ needs.relay-control.result }}
           TEST: ${{ needs.test.result }}
           DOCS: ${{ needs.docs.result }}
@@ -450,7 +451,7 @@ jobs:
           RELAY: ${{ needs.relay.result }}
           DEPENDENCY_AUDIT: ${{ needs.dependency-audit.result }}
         run: |
-          for result in "$RELAY_CONTROL" "$TEST" "$DOCS" "$PACKAGE" "$SHELL" \
+          for result in "$NATIVE_STEERING" "$RELAY_CONTROL" "$TEST" "$DOCS" "$PACKAGE" "$SHELL" \
             "$INSTALL_SMOKE" "$MCP" "$RELAY" "$DEPENDENCY_AUDIT"; do
             test "$result" = success
           done
