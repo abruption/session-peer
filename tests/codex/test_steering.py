@@ -3,7 +3,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import socket
 import sys
 import tempfile
@@ -114,6 +114,20 @@ class SteeringCommand(unittest.TestCase):
             path.write_bytes(b"x" * 65537)
             with self.assertRaisesRegex(peer.SteerRefused, "message_file_too_large"):
                 peer.steer_file_message(path)
+
+    def test_windows_rejects_unc_and_device_paths_before_inspection(self):
+        for path in (r"\\server\share\codex.exe", r"\\?\C:\codex.exe", r"\\.\pipe\codex"):
+            with self.subTest(path=path), self.assertRaisesRegex(peer.SteerRefused, "windows_local_path_required"):
+                peer.windows_steer_path(PureWindowsPath(path))
+
+    def test_connected_websocket_never_follows_redirects(self):
+        try:
+            connect = peer.steer_connector()
+        except ImportError:
+            self.skipTest("steering extra unavailable")
+        incoming = RuntimeError("unexpected redirect")
+        connection = connect("ws://127.0.0.1:1/", proxy=None)
+        self.assertIs(connection.process_redirect(incoming), incoming)
 
     def test_older_python_refuses_before_optional_import(self):
         with mock.patch.object(peer.sys, "platform", "linux"), \

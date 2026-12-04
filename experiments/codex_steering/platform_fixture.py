@@ -47,7 +47,7 @@ def observer_for(windows, address, bearer, deadline):
             connection = (connect(f"ws://127.0.0.1:{address}/", **options) if windows
                           else unix_connect(str(address), **options))
             break
-        except (ConnectionRefusedError, FileNotFoundError):
+        except (ConnectionRefusedError, ConnectionAbortedError, FileNotFoundError):
             time.sleep(remaining(deadline, 0.05))
     with connection:
         rpc = Rpc("/fixture-unused", deadline=deadline, expected_version=VERSION)

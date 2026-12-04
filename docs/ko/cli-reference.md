@@ -1240,6 +1240,8 @@ session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINA
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
 ```
 
+업스트림 Windows WebSocket 전송은 실험적이에요. 이 클라이언트는 고정된 Codex 버전에서만 검증하고, 같은 Windows 사용자·무결성 수준·로그온 세션·승격 상태를 확인한 뒤 토큰을 제시해요.
+
 ```powershell
 codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
 session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"

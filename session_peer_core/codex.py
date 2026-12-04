@@ -852,9 +852,28 @@ k.LocalFree.restype = w.HLOCAL
 a.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
 a.GetTokenInformation.argtypes = [w.HANDLE, c.c_int, w.LPVOID, w.DWORD, c.POINTER(w.DWORD)]
 a.ConvertSidToStringSidW.argtypes = [w.LPVOID, c.POINTER(w.LPWSTR)]
+a.IsTokenRestricted.argtypes = [w.HANDLE]
+a.IsTokenRestricted.restype = w.BOOL
 
 def checked(value):
     if not value: raise OSError('native process inspection failed')
+
+def token_value(token, kind):
+    value, needed = w.DWORD(), w.DWORD()
+    checked(a.GetTokenInformation(token, kind, c.byref(value), c.sizeof(value), c.byref(needed)))
+    return value.value
+
+def token_sid(token, kind):
+    needed = w.DWORD()
+    a.GetTokenInformation(token, kind, None, 0, c.byref(needed))
+    if not 0 < needed.value <= 65536: raise ValueError('invalid token info size')
+    buffer = c.create_string_buffer(needed.value)
+    checked(a.GetTokenInformation(token, kind, buffer, needed.value, c.byref(needed)))
+    sid = c.cast(buffer, c.POINTER(TokenUser)).contents.sid
+    text = w.LPWSTR()
+    checked(a.ConvertSidToStringSidW(sid, c.byref(text)))
+    try: return text.value
+    finally: k.LocalFree(c.cast(text, w.HLOCAL))
 
 def identity(pid, expected_start=None, include_image=False):
     handle = k.OpenProcess(0x1000, False, pid)
@@ -867,29 +886,19 @@ def identity(pid, expected_start=None, include_image=False):
         image, size = c.create_unicode_buffer(32768), w.DWORD(32768)
         checked(k.QueryFullProcessImageNameW(handle, 0, image, c.byref(size)))
         token = w.HANDLE()
-        elevated = None
+        context = None
         checked(a.OpenProcessToken(handle, 8, c.byref(token)))
         try:
-            needed = w.DWORD()
-            a.GetTokenInformation(token, 1, None, 0, c.byref(needed))
-            if not 0 < needed.value <= 65536: raise ValueError('invalid token info size')
-            buffer = c.create_string_buffer(needed.value)
-            checked(a.GetTokenInformation(token, 1, buffer, needed.value, c.byref(needed)))
-            sid = c.cast(buffer, c.POINTER(TokenUser)).contents.sid
-            text = w.LPWSTR()
-            checked(a.ConvertSidToStringSidW(sid, c.byref(text)))
-            try: uid = text.value
-            finally: k.LocalFree(c.cast(text, w.HLOCAL))
+            uid = token_sid(token, 1)
             if include_image:
-                elevation = w.DWORD()
-                checked(a.GetTokenInformation(token, 20, c.byref(elevation),
-                                              c.sizeof(elevation), c.byref(needed)))
-                elevated = bool(elevation.value)
+                if token_value(token, 29) or a.IsTokenRestricted(token):
+                    raise ValueError('restricted or AppContainer token')
+                context = [token_value(token, 20), token_value(token, 12), token_sid(token, 25)]
         finally: k.CloseHandle(token)
         result = {'pid': pid, 'uid': uid, 'command': ntpath.basename(image.value), 'startTime': str(start)}
         if include_image:
             result['image'] = image.value
-            result['elevated'] = elevated
+            result['context'] = context
         return result
     finally: k.CloseHandle(handle)
 
@@ -944,7 +953,7 @@ def tcp_peer(value):
         if len(matches) != 1: raise ValueError('unverified TCP peer')
         owner = identity(matches[0], include_image=True)
         current = identity(int(sys.argv[3]), include_image=True)
-        if owner['uid'] != current['uid'] or owner['elevated'] != current['elevated']:
+        if owner['uid'] != current['uid'] or owner['context'] != current['context']:
             raise ValueError('TCP peer has a different security context')
         return [owner]
     raise OSError('TCP table changed during inspection')
@@ -962,11 +971,18 @@ except Exception:
 '''
 
 
-def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
+def _windows_process_inspect(mode: str, value: str, *, timeout=DETECT_TIMEOUT) -> list[dict] | None:
     try:
+        if mode == "steer-tcp-peer":
+            argv = [sys.executable, "-I", "-S", "-c", _WINDOWS_PROCESS_INSPECTOR,
+                    mode, value, str(os.getpid())]
+            env = {"SystemRoot": os.environ["SystemRoot"]}
+            cwd = str(Path(sys.executable).resolve().parent)
+        else:
+            argv = [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value]
+            env = cwd = None
         done = subprocess.run(
-            [sys.executable, "-c", _WINDOWS_PROCESS_INSPECTOR, mode, value, str(os.getpid())],
-            capture_output=True, encoding="utf-8", timeout=DETECT_TIMEOUT,
+            argv, capture_output=True, encoding="utf-8", timeout=timeout, env=env, cwd=cwd,
         )
         if done.returncode or len(done.stdout) > 64 * 1024:
             return None
@@ -978,7 +994,7 @@ def _windows_process_inspect(mode: str, value: str) -> list[dict] | None:
                                         for key in ("uid", "command", "startTime")) for row in rows):
             return None
         return rows
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
         return None
 
 

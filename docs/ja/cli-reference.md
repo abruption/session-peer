@@ -1261,6 +1261,8 @@ session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINA
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
 ```
 
+アップストリームの Windows WebSocket トランスポートは実験的です。このクライアントは固定した Codex バージョンを対象とし、Windows ユーザー、整合性レベル、ログオンセッション、昇格状態が一致してからトークンを提示します。
+
 ```powershell
 codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
 session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"

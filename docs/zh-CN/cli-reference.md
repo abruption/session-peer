@@ -862,6 +862,8 @@ session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINA
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
 ```
 
+上游 Windows WebSocket 传输处于实验阶段。客户端仅针对固定 Codex 版本验证，并在提供令牌前核对 Windows 用户、完整性级别、登录会话和提升状态。
+
 ```powershell
 codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
 session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"

@@ -1347,6 +1347,8 @@ session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINA
 session-peer steer submit --app-server-socket "$SOCKET" --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET" --target-token "$TARGET_TOKEN" --stdin < message.txt
 ```
 
+The upstream Windows WebSocket transport is experimental. This client qualifies it against the pinned Codex version and checks the same Windows identity, integrity, logon session, and elevation before presenting the token.
+
 ```powershell
 codex app-server --listen ws://127.0.0.1:4500 --ws-auth capability-token --ws-token-file "$TOKEN_FILE"
 session-peer steer inspect --loopback-port 4500 --codex-bin "$CODEX_BINARY" --expected-codex-home "$TARGET_HOME" --to "$TARGET"
