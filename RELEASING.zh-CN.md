@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.7.0 准备
+
+[候选版本说明](docs/zh-CN/releases/v1.7.0.md)记录了可选启用的本地 Codex steering 和 PR 工作流修复。准备 PR 合并后，从通过验证的 `main` 提交准备发布产物。
+
 ## v1.6.3 准备
 
 [候选版本说明](docs/zh-CN/releases/v1.6.3.md)记录了 Windows Claude 回复修复、Control 依赖更新，以及托管 Relay 停运后的文档更新。准备 PR 合并后，从经过验证的 main 提交准备发布制品。

@@ -56,7 +56,7 @@ class McpDependencyProfiles(unittest.TestCase):
         self.assertIn('needs.mcp.result', gate)
         # Keep existing latest full-extra audits, including release-time audits.
         for workflow in ('ci.yml', 'dependency-audit.yml', 'prepare-release.yml', 'publish.yml'):
-            self.assertIn("install '.[relay,mcp]'", (ROOT / '.github/workflows' / workflow).read_text())
+            self.assertIn("install '.[relay,mcp,steering]'", (ROOT / '.github/workflows' / workflow).read_text())
 
     @unittest.skipIf(os.name == 'nt', 'CI profile shell runs on POSIX')
     def test_install_branches_pin_only_minimum_and_propagate_failure(self):

@@ -82,7 +82,7 @@ class DependencyAuditWorkflow(unittest.TestCase):
     def test_audits_use_only_runtime_dependencies_and_always_retain_reports(self):
         install = run_script(self.text, "Install only runtime dependencies in an isolated environment")
         self.assertIn('python -m venv "$RUNNER_TEMP/session-peer-runtime-audit"', install)
-        self.assertIn("install '.[relay,mcp]'", install)
+        self.assertIn("install '.[relay,mcp,steering]'", install)
         self.assertNotIn("requirements/audit.txt", install)
         self.assertIn("--path", run_script(self.text, "Audit Python runtime dependencies"))
         self.assertIn("npm audit --omit=dev --json", run_script(self.text, "Audit Node runtime dependencies"))

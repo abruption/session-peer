@@ -7,8 +7,8 @@
     "zh-CN"
   ],
   "sources": {
-    "README.md": "f78d9589a4c56f262710ff24ad5128232dfaebb08dd9c040aa788177209ba6a9",
-    "RELEASING.md": "ad64a8e3d3ab825a5a664672dd591ea1ea0f7080000d4122a1b733a3f556e9c3",
+    "README.md": "04fa73612697f19eefc921c28437b6fd18c767bc459984c0e5141e224a3c51b2",
+    "RELEASING.md": "7c3b76c6d8696b5d5c077d5ee12db9ae80e64735a2831da24841adb053dbeac8",
     "SECURITY.md": "664a18269b49508c204276a9f52777e2357a74a183fc724f5028cbb0b6233e50",
     "docs/README.md": "7cd6ce85338974515f038e9b35e240ab9fbd2bd585ca0bdbde88549adf3844e5",
     "docs/agent-adapters.md": "6bcabb1a4a3daff5aeda824174bbcc2c9062893afde452725f487e9f47a88263",
@@ -63,6 +63,7 @@
     "docs/releases/v1.6.0.md": "dc0a8c998da2917ee86ac57c2883f1b19fa77e4931a47936c0dea528c661ca0a",
     "docs/releases/v1.6.1.md": "096acf6dc8b53f90a63d78e2e9fb1db02a76e467cbae13ec0675a701b1d374f6",
     "docs/releases/v1.6.3.md": "dd48b776a0cda021aa6717ed3a1d0046d65b4346018bf71b8e8d289057daaa68",
+    "docs/releases/v1.7.0.md": "fd626aa55055216424ede0cc4733c29b9ad6c82b5f172a2e7f78cd3c14885c83",
     "docs/validation/69-rc.md": "70c3f0525e652f767358ad24efa78960c18f96f54c96d3c6bdbd6f97dfbf1dee",
     "docs/validation/85-antigravity.md": "f89b175191cd98ab03d4029b487065133814b3c8dd8de8cd0a5cc367e2579e4f",
     "docs/wake.md": "cde135da2ea7be21c815bb265e694f737dbe467d8e76bb82eb118e3b86e29d22",

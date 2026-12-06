@@ -144,7 +144,7 @@ jobs:
       - name: Audit Python runtime dependencies
         run: |
           python -m venv /tmp/session-peer-release-audit
-          /tmp/session-peer-release-audit/bin/pip install '.[relay,mcp]'
+          /tmp/session-peer-release-audit/bin/pip install '.[relay,mcp,steering]'
           audit_path=$(/tmp/session-peer-release-audit/bin/python -I -c 'import site; print(site.getsitepackages()[0])')
           python -m pip_audit --path "$audit_path"
       - name: Audit Node runtime dependencies

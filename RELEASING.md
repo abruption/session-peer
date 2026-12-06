@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.7.0 preparation
+
+The [candidate notes](docs/releases/v1.7.0.md) cover opt-in local Codex steering and PR workflow maintenance. Prepare the release artifacts from the verified `main` commit after the preparation PR is merged.
+
 ## v1.6.3 preparation
 
 The [candidate notes](docs/releases/v1.6.3.md) describe the Windows Claude reply fixes, Control dependency updates, and hosted Relay retirement documentation. Prepare release artifacts from the verified main commit after the preparation PR is merged.
