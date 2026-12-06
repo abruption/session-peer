@@ -426,7 +426,7 @@ jobs:
       - name: Install only runtime dependencies in an isolated environment
         run: |
           python -m venv /tmp/session-peer-runtime-audit
-          /tmp/session-peer-runtime-audit/bin/pip install '.[relay,mcp]'
+          /tmp/session-peer-runtime-audit/bin/pip install '.[relay,mcp,steering]'
       - name: Audit installed Python runtime dependencies
         run: |
           audit_path=$(/tmp/session-peer-runtime-audit/bin/python -I -c 'import site; print(site.getsitepackages()[0])')

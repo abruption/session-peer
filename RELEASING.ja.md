@@ -1,5 +1,9 @@
 # session-peerのリリース
 
+## v1.7.0 準備
+
+[候補版のリリースノート](docs/ja/releases/v1.7.0.md)に、オプトインのローカル Codex steering と PR ワークフローの修正をまとめました。準備 PR のマージ後、検証済みの `main` コミットからリリース成果物を準備します。
+
 ## v1.6.3 準備
 
 [候補版のリリースノート](docs/ja/releases/v1.6.3.md)には、Windows Claude の返信修正、Control の依存関係更新、ホスティング Relay の終了に伴う文書更新を記載しています。準備 PR のマージ後、検証済みの main コミットから成果物を準備します。
