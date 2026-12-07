@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.7.1 preparation
+
+The [candidate notes](docs/releases/v1.7.1.md) cover Control dependency updates and Node 26 support. Prepare signed assets from the verified `main` commit after the preparation PR is merged.
+
 ## v1.7.0 preparation
 
 The [candidate notes](docs/releases/v1.7.0.md) cover opt-in local Codex steering and PR workflow maintenance. Prepare the release artifacts from the verified `main` commit after the preparation PR is merged.

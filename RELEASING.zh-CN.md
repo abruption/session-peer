@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.7.1 准备
+
+[候选版本说明](docs/zh-CN/releases/v1.7.1.md)记录了 Control 依赖更新和 Node 26 支持。准备 PR 合并后，从通过验证的 `main` 提交准备签名后的发布产物。
+
 ## v1.7.0 准备
 
 [候选版本说明](docs/zh-CN/releases/v1.7.0.md)记录了可选启用的本地 Codex steering 和 PR 工作流修复。准备 PR 合并后，从通过验证的 `main` 提交准备发布产物。
