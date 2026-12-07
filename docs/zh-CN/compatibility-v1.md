@@ -69,7 +69,7 @@ deployment behavior，不属于 PyPI v1 可用性承诺。即使 operator 配置
 | Core CLI | Python 3.9+、macOS、Linux 和 native Windows | Supported |
 | MCP adapter | Python 3.10+、macOS、Linux；MCP runtime 支持 stdio 时的 Windows | Supported |
 | Paired receiver 与 relay | Python 3.11+、Unix；Windows endpoint 使用文档化 WSL boundary | WSL beta gate 后 Supported |
-| Control service | Linux arm64/x64 上的 Node 22 和 24 | Supported |
+| Control service | Linux arm64/x64 上的 Node 22、24 和 26 | Supported |
 | Claude Code | CI 与 release validation 运行的 native inbox contract | Tested；不承诺 upstream private schema |
 | Codex | CI 运行的 saved-thread discovery 与`codex queue` contract | Tested；未记录 DB variant 为 best effort |
 | Antigravity | 明确 bridge protocol | 在后续 contract revision 升级前为 Experimental |

@@ -4,7 +4,7 @@
 
 ## 신뢰 경계
 
-`control/`는 독립적인 Node 22/24 React/Vite + Better Auth 서비스입니다.
+`control/`는 독립적인 Node 22/24/26 React/Vite + Better Auth 서비스입니다.
 GitHub와 Google만이 구성된 유일한 로그인 제공자입니다. 제공자 자격 증명이
 누락되어도 가짜 로그인이 노출되지 않습니다. 비밀번호 로그인/가입은 비활성화되어 있습니다. 이메일 주소가 아닌
 OAuth 계정 ID가 권한 부여 신원입니다. 모든 제어

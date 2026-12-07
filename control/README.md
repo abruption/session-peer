@@ -3,7 +3,7 @@
 Independent optional Node project. It does not change the dependency-free Python
 CLI. It is not installed, exposed, or enabled by installing session-peer.
 
-Requires Node 22.13+ or Node 24, npm, and a C/C++ build toolchain if the
+Requires Node 22.13+, Node 24, or Node 26, npm, and a C/C++ build toolchain if the
 better-sqlite3 prebuilt binary is unavailable. OpenSSL is required for test-only
 certificate fixtures. BetterAuth is pinned to 1.7.5; use `npm ci`.
 

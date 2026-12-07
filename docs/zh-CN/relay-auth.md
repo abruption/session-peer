@@ -4,7 +4,7 @@
 
 ## 信任边界
 
-`control/` 是一个独立的 Node 22/24 React/Vite + Better Auth 服务。
+`control/` 是一个独立的 Node 22/24/26 React/Vite + Better Auth 服务。
 GitHub 和 Google 是唯一配置的登录提供商。缺失提供商
 凭据不会暴露任何虚假登录。密码登录/注册已被禁用。OAuth
 账户 ID 是授权身份，而非电子邮件地址。每次 control
