@@ -82,7 +82,7 @@ remain release gates even when their operator configuration changes.
 | Core CLI | Python 3.9+, macOS, Linux and native Windows | Supported |
 | MCP adapter | Python 3.10+, macOS and Linux; Windows where the MCP runtime supports stdio | Supported |
 | Paired receiver and relay | Python 3.11+, Unix; Windows endpoints use the documented WSL boundary | Supported after the WSL beta gate |
-| Control service | Node 22 and 24 on Linux arm64/x64 | Supported |
+| Control service | Node 22, 24, and 26 on Linux arm64/x64 | Supported |
 | Claude Code | Native inbox contract exercised by CI and release validation | Tested; upstream private schemas are not promised |
 | Codex | Saved-thread discovery and `codex queue` contract exercised by CI | Tested; undocumented database variants are best effort |
 | Antigravity | Explicit bridge protocol | Experimental until promoted in a later contract revision |

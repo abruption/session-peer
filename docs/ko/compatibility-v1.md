@@ -77,7 +77,7 @@ PyPI v1 가용성 약속이 아닙니다. 운영 설정이 바뀌어도 보안 �
 | Core CLI | Python 3.9+, macOS, Linux, native Windows | 지원 |
 | MCP adapter | Python 3.10+, macOS와 Linux; MCP runtime이 stdio를 지원하는 Windows | 지원 |
 | 페어링 수신기와 릴레이 | Python 3.11+, Unix; Windows endpoint는 문서화된 WSL 경계 사용 | WSL beta gate 이후 지원 |
-| Control service | Linux arm64/x64의 Node 22와 24 | 지원 |
+| Control service | Linux arm64/x64의 Node 22, 24, 26 | 지원 |
 | Claude Code | CI와 릴리스 검증에서 실행한 native inbox 계약 | 시험됨; upstream 비공개 스키마는 약속하지 않음 |
 | Codex | CI에서 실행한 저장 thread 검색과 `codex queue` 계약 | 시험됨; 문서화되지 않은 DB 변형은 최선 지원 |
 | Antigravity | 명시적 bridge protocol | 이후 계약 개정에서 승격하기 전까지 실험적 |

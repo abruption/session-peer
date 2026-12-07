@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { existsSync, readFileSync, statSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { SignJWT } from "jose";
@@ -8,7 +8,7 @@ import { loadConfig } from "../src/server/config.js";
 
 let f: Awaited<ReturnType<typeof fixture>> | undefined;
 let idToken: string;
-let signing: ReturnType<typeof generateKeyPairSync>;
+let signing: { publicKey: KeyObject; privateKey: KeyObject };
 const credentials = { clientId: "discovery-fixture-client", clientSecret: "discovery-fixture-secret" };
 const expectedEmail = "owner@test.invalid"; // Existing GitHub user's email is intentional.
 afterEach(() => { vi.unstubAllGlobals(); f?.cleanup(); f = undefined; });

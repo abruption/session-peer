@@ -70,7 +70,7 @@ boundaryとpersistent rollback protectionはrelease gateです。
 | Core CLI | Python 3.9+、macOS、Linux、native Windows | Supported |
 | MCP adapter | Python 3.10+、macOS、Linux。MCP runtimeがstdioを支援するWindows | Supported |
 | Paired receiverとrelay | Python 3.11+、Unix。Windows endpointは文書化したWSL boundaryを使用 | WSL beta gate後にSupported |
-| Control service | Linux arm64/x64上のNode 22、24 | Supported |
+| Control service | Linux arm64/x64 上の Node 22、24、26 | Supported |
 | Claude Code | CIとrelease validationで実行したnative inbox contract | Tested。upstream private schemaは非保証 |
 | Codex | CIで実行したsaved-thread discoveryと`codex queue` contract | Tested。未文書DB variantはbest effort |
 | Antigravity | 明示bridge protocol | 後続contract revisionで昇格するまでExperimental |

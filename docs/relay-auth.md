@@ -4,7 +4,7 @@ Status: v1.0 operator reference for self-hosted Control and Relay. Abruption ret
 
 ## Trust boundaries
 
-`control/` is an independent Node 22/24 React/Vite + Better Auth service.
+`control/` is an independent Node 22/24/26 React/Vite + Better Auth service.
 GitHub and Google are the only configured login providers. Missing provider
 credentials expose no fake login. Password login/signup are disabled. OAuth
 account IDs, not email addresses, are the authorization identity. Every control
