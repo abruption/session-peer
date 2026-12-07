@@ -33,7 +33,7 @@ session-peer 1.0.2による実際のローカル通信です。CodexがClaude Co
 ### インストール
 
 Python 3.9以上が必要です。基本のローカル・SSH CLIに外部Python依存パッケージはありません。
-ソースバージョン：**1.7.0**。安定版 **1.6.3** は 2026-12-04 に [GitHub](https://github.com/abruption/session-peer/releases/tag/v1.6.3) と [PyPI](https://pypi.org/project/session-peer/1.6.3/) で公開しました。
+ソースバージョン：**1.7.1**。安定版 **1.7.0** は 2026-12-06 に [GitHub](https://github.com/abruption/session-peer/releases/tag/v1.7.0) と [PyPI](https://pypi.org/project/session-peer/1.7.0/) で公開しました。
 
 以前の公開版 **1.6.1**（2026-11-17に安定版[GitHub v1.6.1](https://github.com/abruption/session-peer/releases/tag/v1.6.1)として公開され、[PyPI](https://pypi.org/project/session-peer/1.6.1/)でも提供されています）。[公開記録](docs/ja/releases/v1.6.1.md#v161-publication-record)にソース`23ec62bf0f25cbf1cdbf6ea04710d0854ad34e80`、正確なアップロード時刻・ハッシュ、別のGitHubインストーラー資産を記録しました。日付付き[準備確認](docs/ja/releases/v1.6.1.md)は履歴として維持します。さらに前の公開版：**1.6.0**（2026-11-15に安定版[GitHub v1.6.0](https://github.com/abruption/session-peer/releases/tag/v1.6.0)として公開され、[PyPI](https://pypi.org/project/session-peer/1.6.0/)でも提供されています）。[公開記録](docs/ja/releases/v1.6.0.md#v160-publication-record)にソース`8a45803748baf371dd31bb33db5db68373cd45f5`、正確なアップロード時刻、ハッシュを記載しています。日付付き[準備確認](docs/ja/releases/v1.6.0.md)は履歴として保持します。[v1.5.0公開記録](docs/ja/releases/v1.5.0.md#v150-publication-record)にはソース`9a0b23ff5e1f83e1cee4dc22bec7e3c0ca8063bb`と[PyPIバージョン記録](https://pypi.org/project/session-peer/1.5.0/)を保持し、[v1.4.2](docs/ja/releases/v1.4.2.md#v142-publication-record)、[v1.4.1](docs/ja/releases/v1.4.1.md)、[v1.4.0](docs/ja/releases/v1.4.0.md#v140-publication-record)も過去の証拠として残します。パッケージ公開、グローバルインストール、Node Control配備、独立管理スキルの更新は別です。
 

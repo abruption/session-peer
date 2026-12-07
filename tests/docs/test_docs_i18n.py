@@ -68,7 +68,7 @@ class DocumentationTranslationsTest(unittest.TestCase):
             readme = ROOT / ("README.{}.md".format(locale) if locale else "README.md")
             guide = ROOT / "docs" / locale
             with self.subTest(locale=locale):
-                self.assertIn("https://pypi.org/project/session-peer/1.6.3/", readme.read_text(encoding="utf-8"))
+                self.assertIn("https://pypi.org/project/session-peer/1.7.0/", readme.read_text(encoding="utf-8"))
                 for chapter in ("README.md", "paired-devices.md", "cli-reference.md",
                                 "ai-assistant-guide.md", "relay-auth.md"):
                     text = (guide / chapter).read_text(encoding="utf-8")
@@ -86,7 +86,7 @@ class DocumentationTranslationsTest(unittest.TestCase):
 
     def test_every_canonical_document_has_each_translation(self):
         sources = canonical_documents()
-        self.assertEqual(61, len(sources), "Update the translation manifest for new canonical docs")
+        self.assertEqual(62, len(sources), "Update the translation manifest for new canonical docs")
         canonical_docs = {
             path.relative_to(ROOT / "docs")
             for path in (ROOT / "docs").rglob("*.md")

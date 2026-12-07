@@ -1,5 +1,9 @@
 # session-peer 릴리스
 
+## v1.7.1 준비
+
+[후보 릴리스 노트](docs/ko/releases/v1.7.1.md)에 Control 의존성 업데이트와 Node 26 지원을 정리했습니다. 준비 PR이 병합되면 검증된 `main` 커밋에서 서명된 릴리스 파일을 준비합니다.
+
 ## v1.7.0 준비
 
 [후보 릴리스 노트](docs/ko/releases/v1.7.0.md)에 선택형 로컬 Codex steering과 PR 워크플로 수정을 정리했습니다. 준비 PR 병합 후 검증된 `main` 커밋에서 릴리스 아티팩트를 준비합니다.
