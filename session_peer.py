@@ -8351,7 +8351,7 @@ def installed_skills() -> list[dict]:
         except (OSError, RuntimeError):
             continue
         seen.add(resolved)
-        manager = "skills_cli" if resolved == agents_skill.resolve() and locked else (
+        manager = "skills_cli" if location == "agents" and locked else (
             "runtime_installer" if location == "claude" else "manual")
         result.append({"location": location, "manager": manager,
                        **installed_skill_metadata(path)})
