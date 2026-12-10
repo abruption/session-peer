@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.7.2 preparation
+
+The [candidate notes](docs/releases/v1.7.2.md) cover MCP capture and discovery bounds, Claude skill diagnostics, and Control device-list recovery. Build signed artifacts from the verified release commit after the preparation PR is merged.
+
 ## v1.7.1 preparation
 
 The [candidate notes](docs/releases/v1.7.1.md) cover Control dependency updates and Node 26 support. Prepare signed assets from the verified `main` commit after the preparation PR is merged.

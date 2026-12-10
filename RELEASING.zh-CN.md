@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.7.2 准备
+
+[候选版本说明](docs/zh-CN/releases/v1.7.2.md)记录了 MCP 输出和查询上限、Claude 技能诊断，以及 Control 设备列表恢复。准备 PR 合并后，从通过验证的发布提交构建签名产物。
+
 ## v1.7.1 准备
 
 [候选版本说明](docs/zh-CN/releases/v1.7.1.md)记录了 Control 依赖更新和 Node 26 支持。准备 PR 合并后，从通过验证的 `main` 提交准备签名后的发布产物。
