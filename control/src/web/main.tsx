@@ -1,30 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { api } from "./api.js";
+import { Devices } from "./devices.js";
 import { SessionList, type AccountSession } from "./session-list.js";
 import githubMark from "./assets/github-invertocat-white.svg";
 import googleSignIn from "./assets/google-signin-dark-2x.png";
 import "./style.css";
-async function api<T>(
-  path: string,
-  body?: unknown,
-  method?: string,
-): Promise<T> {
-  const res = await fetch(path, {
-    credentials: "same-origin",
-    method: method ?? (body ? "POST" : "GET"),
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  if (!res.ok)
-    throw new Error(
-      res.status === 401
-        ? "Sign in to continue."
-        : res.status === 403
-          ? "This account or request is not permitted."
-          : "Request failed or expired. Please try again.",
-    );
-  return res.json() as Promise<T>;
-}
 function safeReturn(value: string | null) {
   return value && /^\/(device|devices|sessions|admin\/metrics)(?:\?[^#]*)?$/.test(value)
     ? value
@@ -32,12 +13,6 @@ function safeReturn(value: string | null) {
 }
 interface Session {
   user: { name: string };
-}
-interface Device {
-  principal: string;
-  name: string;
-  keyGeneration: number;
-  revoked: boolean;
 }
 interface AdminMetrics {
   generatedAt: number;
@@ -425,75 +400,6 @@ function Authorize() {
           </>
         )}
         {result && <p role="status">{result}</p>}
-      </section>
-    </>
-  );
-}
-function Devices() {
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
-  const refresh = () =>
-    api<{ devices: Device[] }>("/api/relay/devices")
-      .then((x) => {
-        setDevices(x.devices);
-        setLoaded(true);
-      })
-      .catch((e) => setError((e as Error).message));
-  useEffect(() => {
-    void refresh();
-  }, []);
-  async function revoke(d: Device) {
-    if (!confirm(`Revoke ${d.name}? It will lose relay access.`)) return;
-    setBusy(d.principal);
-    try {
-      await api("/api/relay/devices/" + d.principal + "/revoke", {});
-      await refresh();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy("");
-    }
-  }
-  return (
-    <>
-      <h1>Your devices</h1>
-      <p className="muted">
-        Devices registered to your account. Register new devices from the
-        session-peer CLI.
-      </p>
-      {error && (
-        <p role="alert" className="error">
-          {error}
-        </p>
-      )}
-      <section className="card">
-        {!loaded ? (
-          <p>Loading devices…</p>
-        ) : !devices.length ? (
-          <p>No devices registered yet.</p>
-        ) : (
-          <ul className="devices">
-            {devices.map((d) => (
-              <li key={d.principal}>
-                <div>
-                  <strong>{d.name}</strong>
-                  <p className="muted">
-                    {d.principal.slice(0, 12)}… · Key {d.keyGeneration} ·{" "}
-                    {d.revoked ? "Revoked" : "Active"}
-                  </p>
-                </div>
-                <button
-                  disabled={d.revoked || !!busy}
-                  onClick={() => revoke(d)}
-                >
-                  {d.revoked ? "Revoked" : "Revoke access"}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
       </section>
     </>
   );
