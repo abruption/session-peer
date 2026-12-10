@@ -15,6 +15,11 @@ from session_peer_mcp_pages import (ListingPages, PageRefusal, page_refusal,
     PAGE_COLLECTION_SECONDS, PAGE_INPUT_BYTES, PAGE_STDERR_BYTES, PAGE_OUTPUT_BYTES, PAGE_MAX_ROWS)
 
 CLI_TIMEOUT = 130
+# Ordinary list output uses the existing bounded listing collector budgets.
+CLI_STDOUT_BYTES = 4 * 1024 * 1024
+CLI_STDERR_BYTES = 64 * 1024
+WINDOWS_TERMINATE_SECONDS = 8
+WINDOWS_KILL_SECONDS = 3
 DESTINATION_METADATA_LIMIT = 64
 DESTINATION_ALIAS_BYTES = 128
 DESTINATION_METADATA_BYTES = 64 * 1024
@@ -123,61 +128,235 @@ async def invoke_bounded_diagnostic(argv, *, timeout, output_limit, stderr_outpu
     return stdout, process.returncode
 
 
+class CLIOutputLimit(Exception):
+    """Reject the entire capture, even if its prefix is valid JSON."""
+
+
+async def _read_cli_pipe(stream, limit, overflow, *, posix):
+    kept = bytearray()
+
+    def retain(chunk):
+        remaining = limit - len(kept)
+        kept.extend(chunk[:remaining])
+        if len(chunk) > remaining:
+            overflow.set()
+
+    if posix:
+        loop = asyncio.get_running_loop()
+        descriptor = stream.fileno()
+        os.set_blocking(descriptor, False)
+        finished = loop.create_future()
+
+        def ready():
+            if finished.done():
+                return
+            try:
+                chunk = os.read(descriptor, 8192)
+            except BlockingIOError:
+                return
+            except OSError as exc:
+                finished.set_exception(exc)
+                return
+            if not chunk:
+                finished.set_result(bytes(kept))
+            else:
+                retain(chunk)
+
+        loop.add_reader(descriptor, ready)
+        try:
+            return await finished
+        finally:
+            loop.remove_reader(descriptor)
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            return bytes(kept)
+        retain(chunk)
+
+
+async def _feed_cli_pipe(stream, message, *, posix):
+    data = b'' if message is None else message.encode('utf-8')
+    try:
+        if posix:
+            loop = asyncio.get_running_loop()
+            descriptor = stream.fileno()
+            os.set_blocking(descriptor, False)
+            finished = loop.create_future()
+            offset = 0
+
+            def ready():
+                nonlocal offset
+                if finished.done():
+                    return
+                try:
+                    offset += os.write(descriptor, memoryview(data)[offset:offset + 8192])
+                except BlockingIOError:
+                    return
+                except BrokenPipeError:
+                    finished.set_result(None)
+                    return
+                except OSError as exc:
+                    finished.set_exception(exc)
+                    return
+                if offset == len(data):
+                    finished.set_result(None)
+
+            if data:
+                loop.add_writer(descriptor, ready)
+                try:
+                    await finished
+                finally:
+                    loop.remove_writer(descriptor)
+        else:
+            for offset in range(0, len(data), 8192):
+                stream.write(data[offset:offset + 8192])
+                await stream.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    finally:
+        stream.close()
+
+
+def _cli_tasks(process, message, *, posix):
+    overflow = asyncio.Event()
+    tasks = [asyncio.create_task(_read_cli_pipe(stream, limit, overflow, posix=posix))
+             for stream, limit in ((process.stdout, CLI_STDOUT_BYTES),
+                                   (process.stderr, CLI_STDERR_BYTES))]
+    tasks.append(asyncio.create_task(_feed_cli_pipe(process.stdin, message, posix=posix)))
+    if not posix:
+        tasks.append(asyncio.create_task(process.wait()))
+    io = asyncio.gather(*tasks)
+    exceeded = asyncio.create_task(overflow.wait())
+
+    async def collect(timeout):
+        # On Python 3.9–3.11 wait_for can return a concurrently finished inner
+        # task after outer cancellation. Keep collection in the invoking task.
+        done, _ = await asyncio.wait((io, exceeded), timeout=timeout,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            raise asyncio.TimeoutError()
+        if overflow.is_set():
+            raise CLIOutputLimit()
+        return (await io)[0]
+
+    return tasks, io, exceeded, collect
+
+
+async def _settle_cli_tasks(tasks, io, exceeded):
+    for task in [*tasks, exceeded]:
+        task.cancel()
+    await asyncio.gather(*tasks, exceeded, return_exceptions=True)
+    if io.done() and not io.cancelled():
+        io.exception()
+
+
+async def _finish_cli_cleanup(cleanup, tasks, io, exceeded, interrupted, failed=False):
+    # Repeated cancellation cannot abandon bounded cleanup or owned IO tasks.
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            interrupted = True
+        except Exception:
+            break
+    try:
+        try:
+            cleanup.result()
+        except Exception:
+            # Preserve an already unusable capture/timeout outcome. A cleanup
+            # failure after normal collection must still prevent success.
+            if not failed:
+                raise
+    finally:
+        settled = asyncio.create_task(_settle_cli_tasks(tasks, io, exceeded))
+        while not settled.done():
+            try:
+                await asyncio.shield(settled)
+            except asyncio.CancelledError:
+                interrupted = True
+        try:
+            settled.result()
+        finally:
+            if interrupted:
+                raise asyncio.CancelledError
+
+
 async def invoke_posix(argv, message, *, timeout=None, output_limit=None):
     timeout = CLI_TIMEOUT if timeout is None else timeout
     if output_limit is not None:
         if message is not None:
             raise ValueError("Diagnostics do not accept stdin")
         return await invoke_bounded_diagnostic(argv, timeout=timeout, output_limit=output_limit)
-    # Unlike asyncio's child watcher, Popen leaves the leader unreaped until
-    # explicit wait(). That reserves its PID through process-group cleanup.
+    # Keep the leader PID reserved through process-group cleanup; never poll it.
     process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, start_new_session=True)
-    # Pipe reads can block until termination. Reserve a fourth per-invocation
-    # worker for cleanup; never queue it behind blocked reads in the shared pool.
-    executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix='session-peer-mcp')
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='session-peer-mcp-cleanup')
     loop = asyncio.get_running_loop()
-    def feed():
-        try:
-            if message is not None:
-                process.stdin.write(message.encode('utf-8'))
-                process.stdin.flush()
-        except BrokenPipeError:
-            pass
-        finally:
-            process.stdin.close()
-    io = asyncio.gather(loop.run_in_executor(executor, process.stdout.read),
-                        loop.run_in_executor(executor, process.stderr.read),
-                        loop.run_in_executor(executor, feed))
-    interrupted = False
-    completed = False
+    tasks, io, exceeded, collect = _cli_tasks(process, message, posix=True)
+    interrupted = completed = failed = False
     try:
-        stdout, _, _ = await asyncio.wait_for(asyncio.shield(io), timeout)
+        stdout = await collect(timeout)
         completed = True
+    except asyncio.CancelledError:
+        interrupted = True
+        raise
+    except (CLIOutputLimit, asyncio.TimeoutError):
+        failed = True
+        raise
     finally:
+        # Keep bounded readers draining through wake's existing cleanup grace.
+        tasks[2].cancel()
         grace = (WAKE_CLI_CLEANUP_GRACE if '--wake' in argv and not completed
                  else core.CODEX_WAKE_CLEANUP_GRACE)
         cleanup = loop.run_in_executor(executor, core.stop_codex_wake, process, grace)
-        # Repeated cancellation cannot abandon cleanup or the owned pipe tasks.
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                interrupted = True
         try:
-            cleanup.result()
-            while not io.done():
-                try:
-                    await asyncio.shield(io)
-                except asyncio.CancelledError:
-                    interrupted = True
-            io.result()
+            await _finish_cli_cleanup(cleanup, tasks, io, exceeded, interrupted, failed)
         finally:
             for stream in (process.stdin, process.stdout, process.stderr):
                 stream.close()
             executor.shutdown(wait=False)
-        if interrupted:
-            raise asyncio.CancelledError
+    return stdout, process.returncode
+
+
+async def _stop_windows_cli(process):
+    try:
+        if process.returncode is None:
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.wait(), WINDOWS_TERMINATE_SECONDS)
+            except asyncio.TimeoutError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await asyncio.wait_for(process.wait(), WINDOWS_KILL_SECONDS)
+    finally:
+        # wait() can depend on inherited pipe EOF. Release owned transports;
+        # Windows still guarantees cleanup of the direct child only.
+        process._transport.close()
+
+
+async def invoke_windows(argv, message, *, timeout=None):
+    process = await asyncio.create_subprocess_exec(
+        *argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE)
+    tasks, io, exceeded, collect = _cli_tasks(process, message, posix=False)
+    interrupted = failed = False
+    try:
+        stdout = await collect(CLI_TIMEOUT if timeout is None else timeout)
+    except asyncio.CancelledError:
+        interrupted = True
+        raise
+    except (CLIOutputLimit, asyncio.TimeoutError):
+        failed = True
+        raise
+    finally:
+        tasks[2].cancel()
+        cleanup = asyncio.create_task(_stop_windows_cli(process))
+        await _finish_cli_cleanup(cleanup, tasks, io, exceeded, interrupted, failed)
     return stdout, process.returncode
 
 
@@ -424,38 +603,24 @@ class Adapter:
         return argv
 
     async def invoke(self, argv: list[str], message: str | None = None) -> dict:
-        if os.name == 'posix':
-            try:
-                stdout, returncode = await invoke_posix(
-                    [sys.executable, str(Path(core.__file__).resolve()), *argv,
-                     '--json', '--no-update-notice'], message)
-            except asyncio.TimeoutError:
-                return {'ok': False, 'reason': 'outcome_unknown',
-                        'error': 'CLI timed out; submission outcome unknown; do not automatically retry'}
-            return self.decode(stdout, returncode)
-        # Use this distribution, not a possibly different executable on PATH.
-        process = await asyncio.create_subprocess_exec(
-            sys.executable, str(Path(core.__file__).resolve()), *argv,
-            "--json", "--no-update-notice",
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        invoke = invoke_posix if os.name == 'posix' else invoke_windows
         try:
-            stdout, _ = await asyncio.wait_for(
-                process.communicate(None if message is None else message.encode("utf-8")), 130)
-        except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
-            if process.returncode is None:
-                process.terminate()
-                try:
-                    await asyncio.wait_for(process.wait(), 8)
-                except asyncio.TimeoutError:
-                    process.kill()
-            await process.wait()
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-            return {"ok": False, "error": "CLI timed out; submission outcome unknown; do not automatically retry",
-                    "reason": "outcome_unknown"}
-        return self.decode(stdout, process.returncode)
+            stdout, returncode = await invoke(
+                [sys.executable, str(Path(core.__file__).resolve()), *argv,
+                 '--json', '--no-update-notice'], message)
+        except asyncio.TimeoutError:
+            return {'ok': False, 'reason': 'outcome_unknown',
+                    'error': 'CLI timed out; submission outcome unknown; do not automatically retry'}
+        except CLIOutputLimit:
+            return {'ok': False, 'reason': 'cli_output_limit',
+                    'error': 'CLI output exceeded capture limit; submission outcome unknown; do not automatically retry'}
+        except (OSError, subprocess.SubprocessError):
+            return {'ok': False, 'reason': 'outcome_unknown',
+                    'error': 'CLI collection failed; submission outcome unknown; do not automatically retry'}
+        if returncode is None:
+            return {'ok': False, 'reason': 'outcome_unknown',
+                    'error': 'CLI completion unavailable; submission outcome unknown; do not automatically retry'}
+        return self.decode(stdout, returncode)
 
     @staticmethod
     def decode(stdout, returncode):

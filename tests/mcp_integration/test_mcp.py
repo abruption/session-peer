@@ -226,25 +226,11 @@ class Policy(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_is_not_retried(self):
         adapter = mcp_peer.Adapter({})
-        if os.name == 'posix':
-            with patch.object(mcp_peer, 'invoke_posix', side_effect=asyncio.TimeoutError) as invoke:
-                result = await adapter.invoke(['send'])
-            self.assertEqual(result['reason'], 'outcome_unknown')
-            invoke.assert_called_once()
-            return
-        process = AsyncMock()
-        process.returncode = None
-        from unittest.mock import Mock
-        process.kill = Mock()
-        process.terminate = Mock()
-        process.communicate.side_effect = asyncio.TimeoutError
-        with patch('asyncio.create_subprocess_exec', return_value=process) as spawn:
+        implementation = 'invoke_posix' if os.name == 'posix' else 'invoke_windows'
+        with patch.object(mcp_peer, implementation, side_effect=asyncio.TimeoutError) as invoke:
             result = await adapter.invoke(['send'])
         self.assertEqual(result['reason'], 'outcome_unknown')
-        self.assertEqual(spawn.call_count, 1)
-        process.terminate.assert_called_once()
-        process.kill.assert_not_called()
-        self.assertGreaterEqual(process.wait.await_count, 1)
+        invoke.assert_called_once()
 
 
 @unittest.skipUnless(importlib.util.find_spec('mcp'), 'optional MCP SDK not installed')

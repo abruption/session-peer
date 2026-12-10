@@ -118,17 +118,17 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
         real_popen = subprocess.Popen
         output = self.output
 
-        class RecordingPipe:
-            def __init__(self, stream):
-                self.stream = stream
+        real_read = mcp._read_cli_pipe
 
-            def read(self):
-                value = self.stream.read()
+        async def record_read(stream, *args, **kwargs):
+            value = await real_read(stream, *args, **kwargs)
+            if stream in [process.stdout for process in self.processes]:
                 output.append(value)
-                return value
+            return value
 
-            def close(self):
-                self.stream.close()
+        reader_patch = patch.object(mcp, '_read_cli_pipe', side_effect=record_read)
+        reader_patch.start()
+        self.addCleanup(reader_patch.stop)
 
         def spawn(argv, **kwargs):
             is_cli = len(argv) > 1 and argv[1] == str(Path(mcp.core.__file__).resolve())
@@ -140,7 +140,6 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
             process = real_popen(argv, **kwargs)
             if is_cli:
                 self.processes.append(process)
-                process.stdout = RecordingPipe(process.stdout)
             return process
 
         patcher = patch.object(mcp.subprocess, 'Popen', side_effect=spawn)
@@ -192,7 +191,7 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
                                     'fixture must escape the MCP-owned CLI group')
                 started = asyncio.get_running_loop().time()
                 if timeout:
-                    # Enter the real wait_for timeout path after deterministic readiness.
+                    # Enter the real collection timeout path after deterministic readiness.
                     # Timeout is selected before invocation by the caller's patch below.
                     result = await task
                     self.assertEqual(result['reason'], 'outcome_unknown')
@@ -236,18 +235,18 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
         await self.interrupted_wake('prompt')
 
     async def test_timeout_reaps_detached_app_server_without_retry(self):
-        real_wait_for = asyncio.wait_for
+        real_wait = asyncio.wait
 
-        async def deadline_after_resume(awaitable, timeout):
+        async def deadline_after_resume(awaitables, *, timeout, return_when):
             # Start the short transport deadline only once the detached native
             # fixture has resumed, so slow fixture startup cannot hide the race.
             ready = self.root / 'app-server-ready'
             deadline = asyncio.get_running_loop().time() + 5
             while not ready.exists() and asyncio.get_running_loop().time() < deadline:
                 await asyncio.sleep(.01)
-            return await real_wait_for(awaitable, .1)
+            return await real_wait(awaitables, timeout=.1, return_when=return_when)
 
-        with patch.object(mcp.asyncio, 'wait_for', side_effect=deadline_after_resume):
+        with patch.object(mcp.asyncio, 'wait', side_effect=deadline_after_resume):
             await self.interrupted_wake('resistant', timeout=True)
 
     async def test_normal_wake_completion_preserves_queue_and_short_cleanup(self):
