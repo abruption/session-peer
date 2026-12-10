@@ -118,17 +118,17 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
         real_popen = subprocess.Popen
         output = self.output
 
-        class RecordingPipe:
-            def __init__(self, stream):
-                self.stream = stream
+        real_read = mcp._read_cli_pipe
 
-            def read(self):
-                value = self.stream.read()
+        async def record_read(stream, *args, **kwargs):
+            value = await real_read(stream, *args, **kwargs)
+            if stream in [process.stdout for process in self.processes]:
                 output.append(value)
-                return value
+            return value
 
-            def close(self):
-                self.stream.close()
+        reader_patch = patch.object(mcp, '_read_cli_pipe', side_effect=record_read)
+        reader_patch.start()
+        self.addCleanup(reader_patch.stop)
 
         def spawn(argv, **kwargs):
             is_cli = len(argv) > 1 and argv[1] == str(Path(mcp.core.__file__).resolve())
@@ -140,7 +140,6 @@ class DetachedWakeCleanup(unittest.IsolatedAsyncioTestCase):
             process = real_popen(argv, **kwargs)
             if is_cli:
                 self.processes.append(process)
-                process.stdout = RecordingPipe(process.stdout)
             return process
 
         patcher = patch.object(mcp.subprocess, 'Popen', side_effect=spawn)

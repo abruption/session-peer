@@ -141,6 +141,8 @@ jobs:
         run: python -m unittest discover -s tests/adapters -t . -v
       - name: Codex tests
         run: python -m unittest discover -s tests/codex -t . -v
+      - name: MCP ordinary CLI capture and cleanup
+        run: python -m unittest tests.mcp_integration.test_cli_capture -v
       - name: MCP Windows refusal contract
         if: matrix.os == 'windows-latest'
         run: python -m unittest tests.mcp_integration.test_list_pages.ActualWindowsPlatform -v

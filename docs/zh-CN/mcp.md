@@ -187,4 +187,6 @@ Codex `exec` 可能会以“requires approval, but approval policy is never”�
 
 macOS/Linux上的每次MCP CLI调用拥有独立进程组。完成、超时或取消时，在回收leader前通过有时间限制的TERM→KILL清理该组，包括忽略TERM的子进程；取消仍会传播。主动逃离到新session的子进程和SSH远端进程不在范围内。Windows仍仅终止直接子进程，不保证整个进程树。清理本地进程不撤销远端提交；超时仍为 `outcome_unknown`，不可自动重发。
 
+普通MCP CLI调用在POSIX和Windows上最多保留4 MiB的stdout和64 KiB的stderr。任一上限被超过时，即使前缀是有效JSON，也以 `cli_output_limit` 拒绝整个响应。提交结果未知，不可自动重试。130秒执行预算之后执行有时间限制的所属进程清理。POSIX在既有wake清理宽限期间继续读取并丢弃超额输出，随后关闭管道，不等待继承句柄的EOF；stdin也使用非阻塞写入。Windows按有限大小的块读取，终止后最多等待8秒，强制终止后最多等待3秒，然后关闭所属管道传输。重复取消也在清理后传播。这些捕获预算不改变发现范围、分页或诊断结果。
+
 MCP 正文，包括表示调用会话不可用的 From 标签，都会被目标 CLI 的接收侧消息框架引用。正文头部或嵌入的 Reply-To 均不授予权限。请向会话所有者确认第三方目的地；共享 MCP 进程仍不能提供已认证的调用会话或自动回复路由。最终消息框架也计入原生消息限制。
