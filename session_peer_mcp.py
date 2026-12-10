@@ -228,8 +228,13 @@ def _cli_tasks(process, message, *, posix):
     io = asyncio.gather(*tasks)
     exceeded = asyncio.create_task(overflow.wait())
 
-    async def collect():
-        await asyncio.wait((io, exceeded), return_when=asyncio.FIRST_COMPLETED)
+    async def collect(timeout):
+        # On Python 3.9–3.11 wait_for can return a concurrently finished inner
+        # task after outer cancellation. Keep collection in the invoking task.
+        done, _ = await asyncio.wait((io, exceeded), timeout=timeout,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            raise asyncio.TimeoutError()
         if overflow.is_set():
             raise CLIOutputLimit()
         return (await io)[0]
@@ -290,7 +295,7 @@ async def invoke_posix(argv, message, *, timeout=None, output_limit=None):
     tasks, io, exceeded, collect = _cli_tasks(process, message, posix=True)
     interrupted = completed = failed = False
     try:
-        stdout = await asyncio.wait_for(collect(), timeout)
+        stdout = await collect(timeout)
         completed = True
     except asyncio.CancelledError:
         interrupted = True
@@ -341,7 +346,7 @@ async def invoke_windows(argv, message, *, timeout=None):
     tasks, io, exceeded, collect = _cli_tasks(process, message, posix=False)
     interrupted = failed = False
     try:
-        stdout = await asyncio.wait_for(collect(), CLI_TIMEOUT if timeout is None else timeout)
+        stdout = await collect(CLI_TIMEOUT if timeout is None else timeout)
     except asyncio.CancelledError:
         interrupted = True
         raise

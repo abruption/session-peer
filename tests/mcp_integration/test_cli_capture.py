@@ -130,6 +130,30 @@ class CLICapture(unittest.IsolatedAsyncioTestCase):
                             task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
 
+    async def test_cancellation_at_collection_completion_cannot_return_success(self):
+        original = peer._cli_tasks
+        loop = asyncio.get_running_loop()
+        for invoke in self.implementations():
+            with self.subTest(implementation=invoke.__name__):
+                def completing(*args, **kwargs):
+                    tasks, io, exceeded, collect = original(*args, **kwargs)
+                    invocation = asyncio.current_task()
+
+                    async def cancel_at_completion(timeout):
+                        stdout = await collect(timeout)
+                        # On old wait_for implementations this cancellation is
+                        # delivered with the separate collection task done.
+                        loop.call_soon(invocation.cancel)
+                        return stdout
+
+                    return tasks, io, exceeded, cancel_at_completion
+
+                with patch.object(peer, '_cli_tasks', side_effect=completing):
+                    task = asyncio.create_task(invoke(
+                        [sys.executable, '-c', 'print("ordinary")'], None, timeout=5))
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
     async def test_adapter_maps_overflow_without_decoding_or_retry(self):
         adapter = peer.Adapter({})
         implementation = 'invoke_posix' if os.name == 'posix' else 'invoke_windows'
