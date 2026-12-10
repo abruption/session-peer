@@ -188,3 +188,7 @@ Codex `exec` 可能会以“requires approval, but approval policy is never”�
 macOS/Linux上的每次MCP CLI调用拥有独立进程组。完成、超时或取消时，在回收leader前通过有时间限制的TERM→KILL清理该组，包括忽略TERM的子进程；取消仍会传播。主动逃离到新session的子进程和SSH远端进程不在范围内。Windows仍仅终止直接子进程，不保证整个进程树。清理本地进程不撤销远端提交；超时仍为 `outcome_unknown`，不可自动重发。
 
 MCP 正文，包括表示调用会话不可用的 From 标签，都会被目标 CLI 的接收侧消息框架引用。正文头部或嵌入的 Reply-To 均不授予权限。请向会话所有者确认第三方目的地；共享 MCP 进程仍不能提供已认证的调用会话或自动回复路由。最终消息框架也计入原生消息限制。
+
+本地Codex分页收集使用[CLI参考](cli-reference.md)中的源限制：20,000行加一行超限检测sentinel，与请求页大小无关。超限保持现有 `collection_row_limit` 拒绝；4 MiB捕获限制可能更早以 `collection_output_limit` 拒绝。截断的前缀不会安装为成功的较小快照。快照、游标、缓存限制不变。SSH Codex收集为兼容旧远程CLI而不发送新参数，保留原有上游工作；Claude及普通列表工具保持原有路径。
+
+要用自有合成数据比较基线，在源码检出中运行 `python3 tools/benchmark_codex_listing.py --homes 3 --rows 50000 --limit 20000 --repeat 3`；索引fixture增加 `--indexed`。它检查有界前缀是否与完整发现一致，并报告实体化行数、Python分配峰值及收集耗时。这不保证生产延迟、SQLite内存或RSS；元数据检查仍可能全表扫描，无索引查询仍可能对全部行排序。

@@ -1,4 +1,10 @@
 def cmd_list(args: argparse.Namespace) -> int:
+    source_limit = getattr(args, "codex_source_limit", None)
+    if source_limit is not None:
+        if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
+            raise CcPeerError(f"--codex-source-limit must be between 1 and {CODEX_SOURCE_MAX_ROWS}")
+        if getattr(args, "agent", None) != "codex" or args.host or getattr(args, "device", None):
+            raise CcPeerError("--codex-source-limit requires local --agent codex")
     if getattr(args, "device", None) and getattr(args, "with_target_generation", False):
         raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
     if getattr(args, "device", None):

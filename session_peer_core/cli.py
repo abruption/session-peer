@@ -110,6 +110,8 @@ def build_parser() -> argparse.ArgumentParser:
                  "set explicitly for Orca/multiple homes")
     listing.add_argument("--codex-home", help="list only this destination home (default: known default, CODEX_HOME, Orca and configured homes)")
     listing.add_argument("--codex-bin", help="Codex executable on the destination (used by send)")
+    listing.add_argument("--codex-source-limit", type=int, metavar="N",
+                         help="opt-in local --agent codex source bound (1..20000); retain N rows plus one overflow sentinel and report discovery.truncated")
     listing.add_argument("--with-target-generation", action="store_true",
                          help="report optional inbox generation preconditions (not ACK or consumption)")
     listing.add_argument(
