@@ -51,6 +51,12 @@ session-peer send --to 'codex:<full-thread-uuid>' --message "message" --output-f
 session-peer send --host worker --to 'codex:<full-thread-uuid>' --dry-run -m "message"
 ```
 
+Development source option: `list --agent codex --codex-source-limit N` explicitly bounds local Codex listing (N: 1–20,000); host/device routes and other agent selections are refused. Omitting it preserves ordinary CLI discovery. Each canonical home materializes at most N+1 rows and the global merge retains at most N+1, in descending numeric update time, canonical home, then BINARY ID order. Canonical home aliases merge; identical IDs in different homes remain separate. Python retained row objects are O(N), plus home diagnostics; row widths and SQLite scan/sort resources are not bounded by this option. UTF-8 databases use explicit BINARY ID collation; UTF-16 databases use a connection-local Python string collation so their encoding byte order cannot change the global prefix.
+
+If more than N matching rows exist, `discovery.codex.truncated=true` and the last returned row is an overflow sentinel. This is a bounded source window, not a complete inventory or a cursor page. Each home's `sessionCount` counts materialized rows (at most N+1), and its `truncated` reports exceeding N. Successful reads can retain a successful exit status while truncated; inspect the evidence. Home errors still report incomplete discovery and preserve healthy homes.
+
+The read-only query checks the ID/timestamp SQLite storage classes across all matching rows, including outside the retained window, without materializing them. This can scan all metadata. Other field values, text decoding and database corruption outside accessed pages are not fully validated; bounded windows are not integrity checks. Schema, metadata checks and rows share one read transaction per home, but different homes are not an atomic snapshot. The archived filter is unchanged. No index or database is created or modified.
+
 Replace `<full-thread-uuid>` with a full ID from the destination's Codex listing.
 `list` includes all registered adapters by default. Antigravity lists only live,
 explicitly registered bridges. **Use
