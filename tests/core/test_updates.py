@@ -314,6 +314,65 @@ class SkillUpdateNotice(unittest.TestCase):
         self.assertEqual(session_peer.installed_skill_metadata(self.root / "missing"),
                          {"version": None, "runtimeMinVersion": None})
 
+    def test_broken_agents_candidate_does_not_hide_claude_or_break_doctor(self):
+        agents = self.root / ".agents/skills/session-peer"
+        agents.parent.mkdir(parents=True)
+        try:
+            agents.symlink_to("session-peer", target_is_directory=True)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                self.skipTest("creating a directory symlink requires Windows privileges")
+            raise
+        claude = self.root / ".claude/skills/session-peer"
+        claude.mkdir(parents=True)
+        (claude / "SKILL.md").write_text(
+            '---\nmetadata:\n  version: "0.3.0"\n'
+            '  runtime-min-version: "1.0.0"\n---\n')
+        expected = [{"location": "claude", "manager": "runtime_installer",
+                     "version": "0.3.0", "runtimeMinVersion": "1.0.0"}]
+        with mock.patch.object(session_peer.Path, "home", return_value=self.root), \
+             mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root / ".claude")}), \
+             mock.patch.object(session_peer.AGENTS, "names", return_value=[]), \
+             mock.patch.object(session_peer, "__version__", "0.9.0"):
+            self.assertEqual(session_peer.installed_skills(), expected)
+            for json_output in (False, True):
+                with self.subTest(json=json_output), contextlib.redirect_stdout(io.StringIO()) as output:
+                    argv = ["doctor", "--no-update-notice"] + (["--json"] if json_output else [])
+                    self.assertEqual(session_peer.main(argv), 0)
+                if json_output:
+                    checks = json.loads(output.getvalue())["skill"]["checks"]
+                    self.assertIn("skill_runtime_incompatible", [check["code"] for check in checks])
+                else:
+                    self.assertIn("skill_runtime_incompatible", output.getvalue())
+
+    def test_failed_agents_resolution_is_not_retried_for_claude(self):
+        agents_root = self.root / ".agents"
+        agents = agents_root / "skills/session-peer/SKILL.md"
+        agents_root.mkdir()
+        (agents_root / ".skill-lock.json").write_text(json.dumps({"skills": {"session-peer": {
+            "source": "abruption/session-peer-skill"}}}))
+        claude = self.root / ".claude/skills/session-peer/SKILL.md"
+        claude.parent.mkdir(parents=True)
+        claude.write_text('---\nmetadata:\n  version: "0.3.0"\n'
+                          '  runtime-min-version: "0.9.1"\n---\n')
+        original_resolve = Path.resolve
+        calls = []
+
+        def resolve(path, *args, **kwargs):
+            if path in (agents, claude):
+                calls.append((path, kwargs.get("strict", False)))
+            if path == agents:
+                raise RuntimeError("candidate resolution failed")
+            return original_resolve(path, *args, **kwargs)
+
+        with mock.patch.object(session_peer.Path, "home", return_value=self.root), \
+             mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.root / ".claude")}), \
+             mock.patch.object(Path, "resolve", resolve):
+            found = session_peer.installed_skills()
+        self.assertEqual(found, [{"location": "claude", "manager": "runtime_installer",
+                                  "version": "0.3.0", "runtimeMinVersion": "0.9.1"}])
+        self.assertEqual(calls, [(agents, True), (claude, True)])
+
     def test_outdated_notice_uses_manager_command_and_opt_out(self):
         session_peer.write_update_cache("0.4.0", self.cache, checked_at=1_000)
         installs = [{"location": "agents", "manager": "skills_cli", "version": "0.3.0",
