@@ -50,6 +50,12 @@ session-peer send --to 'codex:<full-thread-uuid>' --message "message" --output-f
 session-peer send --host worker --to 'codex:<full-thread-uuid>' --dry-run -m "message"
 ```
 
+開発中のソースオプション `list --agent codex --codex-source-limit N` はローカルCodex一覧を明示的に制限します（N: 1–20,000）。host/device経路や他のエージェント選択は拒否します。省略時は通常のCLI探索を維持します。正規化したhomeごとに最大N+1行を実体化し、全体のマージにも最大N+1行を保持します。数値の更新時刻の降順、正規home、BINARY IDの順です。同じhomeの別名は統合し、異なるhomeの同一IDは保持します。Pythonの保持行オブジェクトはO(N)で、home診断は別です。行のバイト幅やSQLiteの走査・ソート資源は制限しません。 UTF-8 DBは明示的なBINARY ID照合を使用し、UTF-16 DBは接続内のPython文字列照合を使い、エンコードのバイト順が全体の先頭結果を変えないようにします。
+
+一致行がNを超えると `discovery.codex.truncated=true` となり、最後の返却行は超過検出用sentinelです。これは制限されたソース範囲であり、完全な一覧やカーソルページではありません。homeごとの `sessionCount` は実体化した行数（最大N+1）、`truncated` はN超過の有無です。読み取りが成功した場合は切り詰めても成功終了を維持するため、証拠を確認してください。homeエラーは引き続き不完全な探索を報告し、正常なhomeの結果を保持します。
+
+読み取り専用クエリは保持範囲外も含む一致行すべてのID/時刻のSQLite格納型を検査し、全行を実体化しません。メタデータ全体を走査する場合があります。他のフィールド値、テキスト復号、アクセスしないページのDB破損を完全に検証するものではなく、範囲制限は整合性検査ではありません。home内のスキーマ・メタデータ検査・行取得は同じ読み取りトランザクションを共有しますが、複数homeは原子的スナップショットではありません。アーカイブフィルターは維持し、インデックスやDBを作成・変更しません。
+
 `<full-thread-uuid>` を送信先の Codex 一覧の完全な ID に置き換えてください。
 `list` はデフォルトですべての登録済みアダプターを含めます。Antigravity は、明示的に登録された実行中のブリッジのみを一覧表示します。**フィルタリングには
 `--codex` ではなく `--agent codex` を使用してください**: `--codex` はサポートされているフラグではなく、

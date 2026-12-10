@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import session_peer as core
 from session_peer_mcp_pages import (ListingPages, PageRefusal, page_refusal,
-    PAGE_COLLECTION_SECONDS, PAGE_INPUT_BYTES, PAGE_STDERR_BYTES, PAGE_OUTPUT_BYTES)
+    PAGE_COLLECTION_SECONDS, PAGE_INPUT_BYTES, PAGE_STDERR_BYTES, PAGE_OUTPUT_BYTES, PAGE_MAX_ROWS)
 
 CLI_TIMEOUT = 130
 DESTINATION_METADATA_LIMIT = 64
@@ -244,9 +244,14 @@ class Adapter:
         """One explicit policy route; bounded capture reuses diagnostic cleanup.
 
         The existing CLI may inspect SQLite and execute operator SSH settings.
-        Bounds cover retained pipes, not upstream work or a hard wall deadline.
+        Local Codex also bounds source rows with one overflow sentinel. SQLite
+        scan/sort work, row widths and a hard wall deadline remain unbounded.
         """
         argv = ["list", *self.route(entry), "--agent", agent]
+        if agent == "codex" and not entry.get("host"):
+            # Never send a new flag to an older installed remote CLI. The
+            # source cap is the snapshot row cap, independent of page size.
+            argv += ["--codex-source-limit", str(PAGE_MAX_ROWS)]
         if include_inactive:
             argv.append("--all")
         try:

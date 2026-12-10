@@ -18,7 +18,9 @@ import contextlib
 from datetime import datetime, timezone
 import errno
 import getpass
+import heapq
 from importlib import metadata
+import itertools
 import json
 import os
 import re
@@ -224,6 +226,7 @@ def wake_target_rate_reserve(fd: int) -> None:
 
 
 MAX_CODEX_CONFIG_BYTES = 1024 * 1024
+CODEX_SOURCE_MAX_ROWS = 20000
 
 
 def codex_storage_refused(reason: str) -> CcPeerError:
@@ -910,6 +913,10 @@ def codex_listing_candidates(args: argparse.Namespace) -> tuple[list[dict], list
 
 def collect_codex_listing(args: argparse.Namespace) -> dict:
     homes, errors = codex_listing_candidates(args)
+    source_limit = getattr(args, "codex_source_limit", None)
+    # One extra row is an overflow sentinel, not a smaller inventory snapshot.
+    retained = None if source_limit is None else source_limit + 1
+    order = lambda row: (-row["updatedAt"], row["codexHome"], row["id"])
     sessions = []
     diagnostics = []
     # Listing remains metadata-only: no executable/version query, even when
@@ -941,8 +948,15 @@ def collect_codex_listing(args: argparse.Namespace) -> dict:
             if any(not isinstance(row["updatedAt"], (int, float)) or
                    not isinstance(row["id"], str) or not row["id"] for row in rows):
                 raise CcPeerError("Unsupported Codex row; expected a thread ID and numeric updated_at")
-            sessions.extend(rows)
+            if retained is None:
+                sessions.extend(rows)
+            else:
+                # Both inputs are sorted. Never accumulate K rows per home:
+                # peak retained Python row objects remain O(K), not O(homes*K).
+                sessions = list(itertools.islice(heapq.merge(sessions, rows, key=order), retained))
             item.update(status="ok", sessionCount=len(rows))
+            if retained is not None:
+                item["truncated"] = len(rows) > source_limit
         except PermissionError as exc:
             item.update(status="error", code="permission_denied", error=str(exc))
         except (CcPeerError, OSError, RuntimeError, ValueError) as exc:
@@ -951,11 +965,13 @@ def collect_codex_listing(args: argparse.Namespace) -> dict:
     failed = bool(errors) or any(item["status"] == "error" for item in diagnostics)
     status = "error" if failed else ("ok" if any(item["status"] == "ok" for item in diagnostics) else "not_installed")
     discovery = {"status": status, "homes": diagnostics}
+    if retained is not None:
+        discovery["truncated"] = len(sessions) > source_limit
     if errors:
         discovery["errors"] = errors
     if failed:
         discovery["error"] = "Codex home discovery is incomplete; inspect homes and errors"
-    sessions.sort(key=lambda row: (-row["updatedAt"], row["codexHome"], row["id"]))
+    sessions.sort(key=order)
     result = {"sessions": sessions, "discovery": discovery}
     if len(homes) == 1 and not errors:
         result["codexHome"] = homes[0]["codexHome"]
@@ -1630,18 +1646,42 @@ def discover_codex(args: argparse.Namespace) -> list[dict]:
         conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=3)
         try:
             conn.execute("PRAGMA query_only=ON")
+            source_limit = getattr(args, "codex_source_limit", None)
+            if source_limit is not None:
+                if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
+                    raise CcPeerError(f"--codex-source-limit must be between 1 and {CODEX_SOURCE_MAX_ROWS}")
+                # Pin schema, validation and bounded rows to one home snapshot.
+                conn.execute("BEGIN")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
             required = {"id", "title", "cwd", "updated_at", "archived", "rollout_path"}
             if not required <= columns:
                 raise CcPeerError("Unsupported Codex threads schema; missing: " + ", ".join(sorted(required - columns)))
             name = "COALESCE(NULLIF(name, ''), NULLIF(title, ''), id)" if "name" in columns else "COALESCE(NULLIF(title, ''), id)"
-            query = f"SELECT id, {name}, cwd, updated_at, archived FROM threads"
-            if not getattr(args, "all", False):
-                query += " WHERE archived = 0"
-            query += " ORDER BY updated_at DESC, id ASC"
+            where = "" if getattr(args, "all", False) else " WHERE archived = 0"
+            if source_limit is not None:
+                # Preserve dirty ID/timestamp detection even outside the window,
+                # without fetching full rows. This can still scan all metadata.
+                invalid = "(typeof(id) != 'text' OR id COLLATE BINARY = '' OR typeof(updated_at) NOT IN ('integer', 'real'))"
+                if conn.execute("SELECT 1 FROM threads" + where +
+                                (" AND " if where else " WHERE ") + invalid + " LIMIT 1").fetchone():
+                    raise CcPeerError("Unsupported Codex row; expected a thread ID and numeric updated_at")
+            query = f"SELECT id, {name}, cwd, updated_at, archived FROM threads" + where
+            id_order = "id COLLATE BINARY"
+            if source_limit is not None and conn.execute("PRAGMA encoding").fetchone()[0] != "UTF-8":
+                # BINARY compares database-encoding bytes: UTF-16 byte order
+                # need not match the existing Python code-point sort. Keep
+                # readable UTF-16 homes while selecting the correct prefix.
+                conn.create_collation("session_peer_id", lambda left, right: (left > right) - (left < right))
+                id_order = "id COLLATE session_peer_id"
+            query += (" ORDER BY updated_at DESC, id ASC" if source_limit is None else
+                      " ORDER BY updated_at DESC, " + id_order + " ASC")
+            parameters = ()
+            if source_limit is not None:
+                query += " LIMIT ?"
+                parameters = (source_limit + 1,)
             return [{"agent": "codex", "id": r[0], "name": str(r[1]).splitlines()[0][:120], "cwd": r[2],
                      "updatedAt": r[3], "archived": bool(r[4]),
-                     "codexHome": str(root), "stateDb": str(db)} for r in conn.execute(query)]
+                     "codexHome": str(root), "stateDb": str(db)} for r in conn.execute(query, parameters)]
         finally:
             conn.close()
     except sqlite3.Error as exc:
@@ -6450,12 +6490,20 @@ def render_listing(payload: dict, where: str, selected: str | None) -> str:
         for note in AGENTS.get(name).listing_notes(payload):
             human += "\n" + note
     for agent, info in payload.get("discovery", {}).items():
+        if info.get("truncated"):
+            human += f"\n{human_text(agent)} discovery truncated: source limit exceeded; final row is an overflow sentinel."
         if info["status"] == "error":
             human += f"\n{human_text(agent)} discovery failed: {info['error']}"
     return human
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    source_limit = getattr(args, "codex_source_limit", None)
+    if source_limit is not None:
+        if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
+            raise CcPeerError(f"--codex-source-limit must be between 1 and {CODEX_SOURCE_MAX_ROWS}")
+        if getattr(args, "agent", None) != "codex" or args.host or getattr(args, "device", None):
+            raise CcPeerError("--codex-source-limit requires local --agent codex")
     if getattr(args, "device", None) and getattr(args, "with_target_generation", False):
         raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
     if getattr(args, "device", None):
@@ -13162,6 +13210,8 @@ def build_parser() -> argparse.ArgumentParser:
                  "set explicitly for Orca/multiple homes")
     listing.add_argument("--codex-home", help="list only this destination home (default: known default, CODEX_HOME, Orca and configured homes)")
     listing.add_argument("--codex-bin", help="Codex executable on the destination (used by send)")
+    listing.add_argument("--codex-source-limit", type=int, metavar="N",
+                         help="opt-in local --agent codex source bound (1..20000); retain N rows plus one overflow sentinel and report discovery.truncated")
     listing.add_argument("--with-target-generation", action="store_true",
                          help="report optional inbox generation preconditions (not ACK or consumption)")
     listing.add_argument(

@@ -1,5 +1,6 @@
 """Bounded snapshot, raw-wire and owned synthetic-process contracts (#393)."""
 import asyncio
+import contextlib
 import copy
 import importlib.util
 import json
@@ -394,6 +395,48 @@ class Collector(unittest.IsolatedAsyncioTestCase):
             '/PINNED_HOME', '--agent', 'codex', '--all', '--json', '--no-update-notice'])
         self.assertEqual(bounded.call_args.kwargs, {'timeout': 10,
             'output_limit': 4 * 1024 * 1024, 'stderr_output_limit': 64 * 1024})
+
+    async def test_source_bound_only_opts_in_local_codex(self):
+        for agent, host in (('codex', None), ('claude', None), ('codex', 'fixture.invalid')):
+            entry = {'agents': [agent], 'capabilities': ['list'], 'codexHome': '/PINNED_HOME'}
+            if host:
+                entry['host'] = host
+            bounded = AsyncMock(return_value=(json.dumps(listing(1)).encode(), 0))
+            with patch.object(peer, 'invoke_bounded_diagnostic', bounded):
+                await self.adapter.collect_sessions_page(entry, agent, False)
+            argv = bounded.call_args.args[0]
+            self.assertEqual('--codex-source-limit' in argv, agent == 'codex' and host is None)
+            if '--codex-source-limit' in argv:
+                self.assertEqual(argv[argv.index('--codex-source-limit') + 1], str(pages.PAGE_MAX_ROWS))
+                self.assertEqual(pages.PAGE_MAX_ROWS, peer.core.CODEX_SOURCE_MAX_ROWS)
+
+    async def test_actual_local_overflow_keeps_existing_row_refusal(self):
+        home = Path(self.folder.name) / 'overflow'
+        home.mkdir()
+        with contextlib.closing(sqlite3.connect(home / 'state_5.sqlite')) as connection:
+            connection.execute('CREATE TABLE threads(id TEXT,title TEXT,cwd TEXT,updated_at INTEGER,archived INTEGER,rollout_path TEXT)')
+            connection.executemany('INSERT INTO threads VALUES(?,?,?,?,?,?)',
+                [(str(index), 'saved', '/', index, 0, '/unused') for index in range(pages.PAGE_MAX_ROWS + 2)])
+            connection.commit()
+        adapter = peer.Adapter({'fixture': {'agents': ['codex'], 'capabilities': ['list'], 'codexHome': str(home)}})
+        original_collect = adapter.collect_sessions_page
+        async def collect_checked(*args):
+            raw, code = await original_collect(*args)
+            self.assertEqual(code, 0)
+            self.assertTrue(raw['ok'])
+            self.assertEqual(len(raw['sessions']), pages.PAGE_MAX_ROWS + 1)
+            self.assertTrue(raw['discovery']['codex']['truncated'])
+            self.assertTrue(raw['discovery']['codex']['homes'][0]['truncated'])
+            return raw, code
+        # Raw CLI paths make these owned rows exceed the production 4 MiB pipe
+        # cap first. Lift only this test's capture cap to isolate row overflow.
+        with patch.object(peer, 'PAGE_INPUT_BYTES', 16 * 1024 * 1024), \
+             patch.object(adapter, 'collect_sessions_page', side_effect=collect_checked) as collect:
+            value = await adapter.list_sessions_page({'destination': 'fixture', 'agent': 'codex', 'limit': 1},
+                                                    measure=conservative_measure)
+        collect.assert_awaited_once()
+        self.assertEqual(value['reason'], 'collection_row_limit', value)
+        self.assertEqual(len(adapter.listing_pages.snapshots), 0)
 
     async def test_actual_local_cli_with_owned_sqlite_and_claude_registry(self):
         # Execute the real standalone list command against owned fixture data.

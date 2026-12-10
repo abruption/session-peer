@@ -39,6 +39,12 @@ session-peer send --to 'codex:<full-thread-uuid>' --message "message" --output-f
 session-peer send --host worker --to 'codex:<full-thread-uuid>' --dry-run -m "message"
 ```
 
+开发中的源码选项 `list --agent codex --codex-source-limit N` 显式限制本地Codex列表（N: 1–20,000）；拒绝host/device路由及其他智能体选择。省略时保持普通CLI发现行为。每个规范home最多实体化N+1行，全局合并也最多保留N+1行，顺序为数值更新时间降序、规范home、BINARY ID。同一home的别名合并，不同home中的相同ID保留。Python保留行对象为O(N)，另加home诊断；此选项不限制行字节宽度及SQLite扫描、排序资源。 UTF-8数据库使用显式BINARY ID排序；UTF-16数据库使用连接内的Python字符串排序，避免编码字节顺序改变全局前缀。
+
+匹配行超过N时，`discovery.codex.truncated=true`，最后返回的行是超限检测sentinel。这是有界源窗口，不是完整清单或游标页。各home的 `sessionCount` 是实体化行数（最多N+1），`truncated` 表示是否超过N。成功读取即使截断仍可能保持成功退出状态，须检查证据。home错误仍报告发现不完整，并保留正常home的结果。
+
+只读查询检查全部匹配行的ID/时间SQLite存储类型，包括保留窗口之外，但不会实体化全部行。这仍可能扫描全部元数据。其他字段值、文本解码及未访问页面的数据库损坏不会得到完整验证；有界窗口不是完整性检查。每个home的模式、元数据检查和行读取共用一个只读事务，但多个home不是原子快照。归档过滤器不变，不创建或修改索引及数据库。
+
 将 `<full-thread-uuid>` 替换为目标端 Codex 列表中的完整 ID。`list` 默认包含所有已注册的适配器。Antigravity 仅列出活跃的、显式注册的桥接器。**请使用 `--agent codex` 进行过滤，而非 `--codex`**：`--codex` 不是受支持的标志，且与 `--codex-home` 和 `--codex-bin` 存在歧义。`send` 根据其目标选择代理，而非通过 `--agent` 标志。
 
 **已投递/已入队并不代表已确认。** 已保存的 Codex 线程不一定正在运行。普通的发送不会激活会话；[显式 `--wake`](wake.md) 是可选功能，且不确认消息已被消费或回复。

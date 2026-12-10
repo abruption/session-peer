@@ -178,6 +178,8 @@ def render_listing(payload: dict, where: str, selected: str | None) -> str:
         for note in AGENTS.get(name).listing_notes(payload):
             human += "\n" + note
     for agent, info in payload.get("discovery", {}).items():
+        if info.get("truncated"):
+            human += f"\n{human_text(agent)} discovery truncated: source limit exceeded; final row is an overflow sentinel."
         if info["status"] == "error":
             human += f"\n{human_text(agent)} discovery failed: {info['error']}"
     return human
