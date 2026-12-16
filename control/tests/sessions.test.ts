@@ -113,7 +113,9 @@ it("pins the Better Auth baseline: bearer getSession, auth HTTP and relay reques
     ageSession(session.id, 23);
     if (path) expect((await app(new Request(f.config.origin + path, { headers: f.ownerHeaders }))).status).toBe(200);
     else expect(await baseline.api.getSession({ headers: new Headers(f.ownerHeaders) })).toBeTruthy();
-    expect(Date.parse(row(session.id).expiresAt) - Date.now()).toBeGreaterThan(23.9 * 3600_000);
+    const remaining = Date.parse(row(session.id).expiresAt) - Date.now();
+    expect(remaining).toBeGreaterThan(23.9 * 3600_000);
+    expect(remaining).toBeLessThanOrEqual(24 * 3600_000 + 1_000);
   }
 });
 
