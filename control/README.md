@@ -5,8 +5,8 @@ CLI. It is not installed, exposed, or enabled by installing session-peer.
 
 Requires Node 22.x from 22.22.2, Node 24.x from 24.15.0, or Node 26.x, plus npm
 and a C/C++ build toolchain if the better-sqlite3 prebuilt binary is unavailable.
-OpenSSL is required for test-only
-certificate fixtures. BetterAuth is pinned to 1.7.5; use `npm ci`.
+OpenSSL is required for test-only certificate fixtures. Use `npm ci` to install
+the versions pinned in `package-lock.json`.
 
 ```
 npm ci
