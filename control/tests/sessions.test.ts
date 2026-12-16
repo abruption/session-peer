@@ -99,8 +99,8 @@ it("fails closed on malformed and numeric legacy dates while capping supported S
 
 it("pins the Better Auth baseline: bearer getSession, auth HTTP and relay requests slide a 1h remainder to 24h", async () => {
   const lock = JSON.parse(readFileSync(resolve("package-lock.json"), "utf8"));
-  expect(lock.packages["node_modules/better-auth"].version).toBe("1.7.29");
-  expect(lock.packages["node_modules/@better-auth/core"].version).toBe("1.7.29");
+  expect(lock.packages["node_modules/better-auth"].version).toBe("1.7.30");
+  expect(lock.packages["node_modules/@better-auth/core"].version).toBe("1.7.30");
   f = await fixture();
   const session = await ownerSession();
   const baseline = betterAuth({ database: f.db, baseURL: f.config.origin,
@@ -113,7 +113,9 @@ it("pins the Better Auth baseline: bearer getSession, auth HTTP and relay reques
     ageSession(session.id, 23);
     if (path) expect((await app(new Request(f.config.origin + path, { headers: f.ownerHeaders }))).status).toBe(200);
     else expect(await baseline.api.getSession({ headers: new Headers(f.ownerHeaders) })).toBeTruthy();
-    expect(Date.parse(row(session.id).expiresAt) - Date.now()).toBeGreaterThan(23.9 * 3600_000);
+    const remaining = Date.parse(row(session.id).expiresAt) - Date.now();
+    expect(remaining).toBeGreaterThan(23.9 * 3600_000);
+    expect(remaining).toBeLessThanOrEqual(24 * 3600_000 + 1_000);
   }
 });
 
