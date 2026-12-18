@@ -29,7 +29,7 @@ Environment=BETTER_AUTH_SECRET_FILE=%d/auth-secret
 # --no-fork keeps WATCHDOG_PID equal to the Node main process. The notifier
 # child needs NotifyAccess=all and uses systemd-notify's blocking acknowledgement.
 # Use a root-owned runtime outside any home hidden by ProtectHome.
-ExecStart=/usr/bin/flock --no-fork --nonblock /var/lib/session-peer-control/writer.lock /opt/session-peer-control/runtime/node-v24.16.0/bin/node /opt/session-peer-control/dist/server/main.js
+ExecStart=/usr/bin/flock --no-fork --nonblock /var/lib/session-peer-control/writer.lock /opt/session-peer-control/runtime/node-v24.24.0/bin/node /opt/session-peer-control/dist/server/main.js
 StateDirectory=session-peer-control
 StateDirectoryMode=0700
 UMask=0077

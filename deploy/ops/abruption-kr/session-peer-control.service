@@ -19,7 +19,7 @@ DynamicUser=yes
 User=session-peer-control
 # App root contains dist/server/main.js and dist/web/.
 WorkingDirectory=/opt/session-peer-control/current
-ExecStart=/usr/bin/flock --no-fork --nonblock /var/lib/session-peer-control/writer.lock /opt/session-peer-control/runtime/node-v24.16.0/bin/node /opt/session-peer-control/current/dist/server/main.js
+ExecStart=/usr/bin/flock --no-fork --nonblock /var/lib/session-peer-control/writer.lock /opt/session-peer-control/runtime/node-v24.24.0/bin/node /opt/session-peer-control/current/dist/server/main.js
 ExecStartPost=/usr/bin/python3 /opt/session-peer-infra/check-control-ready.py --state /var/lib/session-peer-control/relay-public/state.json --origin https://relay.abruption.dev --port 3770
 Environment=NODE_ENV=production
 Environment=PORT=3770

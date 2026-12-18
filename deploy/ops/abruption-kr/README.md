@@ -1,11 +1,11 @@
 # KR relay deployment reference
 
-These secret-free files preserve the service units and readiness helper reviewed
-and deployed for backend `428575a11799e4eb15b43e86aa6ceebe648dd7d4`.
+These secret-free files are based on the service units and readiness helper
+reviewed for backend `428575a11799e4eb15b43e86aa6ceebe648dd7d4`.
 They are operational reference files, not an automatic installation script.
 The top-level legacy static-account relay template is a separate deployment mode.
 
-The control runtime is a root-owned regular Node 24.16.0 executable outside home
+The reference control runtime is a root-owned regular Node 24.24.0 executable outside home
 directories. Build each release on its target platform. Install the helper at
 `/opt/session-peer-infra/check-control-ready.py`. Explicitly configure the origin,
 release links and protected credential/environment paths before installation.
@@ -15,6 +15,60 @@ private signing key, auth DB and relay replay file are deliberately omitted.
 Google provider credentials were enabled separately after these unit copies;
 any provider-specific drop-in must use protected LoadCredential files and
 `GOOGLE_CLIENT_SECRET_FILE`, with IDs/allowlist/signup switch in the protected environment file.
+
+## Upgrade the Control Node.js runtime
+
+1. Verify the upstream [Node.js 24.24.0 archive](https://nodejs.org/dist/v24.24.0/)
+   for the target Linux architecture using the release checksums. Extract it
+   into `/opt/session-peer-control/runtime/node-v24.24.0`. Keep the runtime
+   directory and executable root-owned. Preserve the installed unit
+   (including any override that sets `ExecStart`), the previous runtime and the
+   release directory currently selected by `current` for rollback.
+2. Build the same Control source revision in a separate release directory on the
+   target platform. Put the new runtime's `bin` directory first on `PATH` for
+   `npm ci --engine-strict`, `npm run typecheck` and `npm test` (which builds the
+   release). A clean install prepares the native `better-sqlite3` addon for the
+   target architecture and runtime. Keep the new release and its dependencies
+   together.
+3. During the maintenance window, stop the stack with
+   `sudo systemctl stop session-peer-stack.target`. Install the reviewed
+   `ExecStart` change while retaining the site's existing settings, switch
+   `current` to the staged release, run `sudo systemctl daemon-reload` and start
+   the stack with `sudo systemctl start session-peer-stack.target`. For a runtime-only
+   upgrade with the same application revision, leave the database and replay
+   state in place. Follow the fenced migration procedure below for a separate
+   schema-bearing change.
+4. Verify that Control and its readiness unit are both active after restart.
+   The readiness unit checks the loopback listener and public state. Check
+   `session-peer-relay.service` as well on installations that run the full stack.
+   Then verify the executable of Control's systemd main process with the
+   following Bash check with sudo access. On success the check prints only
+   the verified Node version.
+
+   ```bash
+   (
+     set -eu
+     unit=session-peer-control.service
+     expected=/opt/session-peer-control/runtime/node-v24.24.0/bin/node
+     systemctl is-active --quiet session-peer-control-ready.service
+     systemctl is-active --quiet "$unit"
+     pid=$(systemctl show --property=MainPID --value "$unit")
+     [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+     sudo test "/proc/$pid/exe" -ef "$expected"
+     version=$("$expected" --version)
+     [[ "$version" == v24.24.0 ]]
+     [[ "$(systemctl show --property=MainPID --value "$unit")" == "$pid" ]]
+     printf 'Control runtime verified: %s\n' "$version"
+   )
+   ```
+
+5. If the runtime or readiness check fails, stop the stack, restore the saved
+   unit and any runtime override, and restore the previous release link. Run
+   `sudo systemctl daemon-reload`, start the stack and repeat the readiness
+   and executable checks using the previous binary path and version. Preserve
+   live application data during this runtime-only rollback.
+
+## Service topology and state
 
 The reviewed relay unit explicitly retains the Alpha-compatible safety defaults:
 20 handshakes/second, 100 pending admission sessions, 10 global connections, 8
