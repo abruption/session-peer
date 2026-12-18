@@ -1,5 +1,9 @@
 # session-peer 릴리스
 
+## v1.7.3 준비
+
+[후보 릴리스 노트](docs/ko/releases/v1.7.3.md)에 Control 안정성과 의존성 갱신, Python WebSocket 의존성의 최소 버전, Control 참조 런타임 변경을 정리했습니다. 준비 PR 병합 후 검증된 릴리스 커밋에서 서명된 아티팩트를 빌드합니다.
+
 ## v1.7.2 준비
 
 [후보 릴리스 노트](docs/ko/releases/v1.7.2.md)에 MCP 수집·조회 상한, Claude 스킬 진단, Control 기기 목록 복구를 정리했습니다. 준비 PR 병합 후 검증된 릴리스 커밋에서 서명된 아티팩트를 빌드합니다.

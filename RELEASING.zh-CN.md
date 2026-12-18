@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.7.3 准备
+
+[候选版本说明](docs/zh-CN/releases/v1.7.3.md)记录了 Control 可靠性和依赖更新、Python WebSocket 依赖的最低版本，以及 Control 的参考运行时。准备 PR 合并后，从通过验证的发布提交构建签名产物。
+
 ## v1.7.2 准备
 
 [候选版本说明](docs/zh-CN/releases/v1.7.2.md)记录了 MCP 输出和查询上限、Claude 技能诊断，以及 Control 设备列表恢复。准备 PR 合并后，从通过验证的发布提交构建签名产物。
