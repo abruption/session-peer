@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.7.3 preparation
+
+The [candidate notes](docs/releases/v1.7.3.md) cover Control reliability and dependency updates, the Python WebSocket dependency floor, and the Control reference runtime. Build signed artifacts from the verified release commit after the preparation PR is merged.
+
 ## v1.7.2 preparation
 
 The [candidate notes](docs/releases/v1.7.2.md) cover MCP capture and discovery bounds, Claude skill diagnostics, and Control device-list recovery. Build signed artifacts from the verified release commit after the preparation PR is merged.
