@@ -87,6 +87,52 @@ class ReleaseWorkflows(unittest.TestCase):
                             cwd=ROOT, env=env, capture_output=True, text=True)
                         self.assertEqual(done.returncode == 0, mode == "installed-version", done.stderr)
 
+    def test_control_matrix_keeps_macos_sequential_and_release_critical(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  relay-control:\n", 1)[1].split("\n  test:\n", 1)[0]
+        self.assertIn("os: [ubuntu-latest]", job)
+        self.assertEqual(job.count("- os: macos-latest"), 1)
+        self.assertEqual(job.count("if: matrix.os == 'macos-latest' && !cancelled()"), 2)
+        versions = re.findall(r"^ +node-version: (.+)$", job, re.MULTILINE)
+        self.assertEqual(versions, ["${{ matrix.node }}", "'24'", "'26'"])
+        self.assertIn("- os: macos-latest\n            node: '22'", job)
+        engines = json.loads((ROOT / "control/package.json").read_text())["engines"]["node"]
+        for minimum in engines.split(" || "):
+            self.assertIn("'" + minimum.lstrip("^") + "'", job)
+        self.assertIn("RELAY_CONTROL: ${{ needs.relay-control.result }}", ci)
+        self.assertIn('"$RELAY_CONTROL"', ci)
+        check = (ROOT / ".github/actions/check-control/action.yml").read_text()
+        self.assertIn("npm ci --engine-strict", check)
+        self.assertIn("npm run typecheck", check)
+        self.assertIn("npm test", check)
+        self.assertIn("npm audit --omit=dev", check)
+        self.assertIn("SESSION_PEER_CONTROL_INTEGRATION: '1'", check)
+        self.assertNotIn("continue-on-error", job + check)
+        for ref in ACTION_REF.findall(check):
+            self.assertRegex(ref.partition("@")[2], FULL_SHA)
+
+    def test_control_resolves_major_versions_with_a_security_floor(self):
+        action = (ROOT / ".github/actions/check-control/action.yml").read_text()
+        script = textwrap.dedent(action.split("python - <<'PY'\n", 1)[1].split("\n        PY", 1)[0])
+        self.assertIn("node-version: ${{ steps.runtime.outputs.version }}", action)
+        self.assertIn("check-latest: ${{ startsWith(steps.runtime.outputs.version, '^') }}", action)
+        cases = {"22": "^22.24.0", "24": "^24.24.0", "26": "^26.15.1",
+                 "26.15.1": "26.15.1", "26.15.0": None, "27": None}
+        with tempfile.TemporaryDirectory() as tmp:
+            for request, expected in cases.items():
+                with self.subTest(request=request):
+                    output = Path(tmp) / request
+                    result = subprocess.run(
+                        [sys.executable, "-c", script], cwd=ROOT, text=True, capture_output=True,
+                        env={**os.environ, "REQUESTED_NODE": request, "GITHUB_OUTPUT": str(output)},
+                    )
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(output.exists())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(output.read_text().strip(), f"version={expected}")
+
     def test_core_matrix_installs_only_the_pinned_source_test_dependency(self):
         requirements = ROOT / ".github/requirements"
         declared = [line for line in (requirements / "test.txt").read_text().splitlines()
