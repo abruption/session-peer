@@ -87,6 +87,30 @@ class ReleaseWorkflows(unittest.TestCase):
                             cwd=ROOT, env=env, capture_output=True, text=True)
                         self.assertEqual(done.returncode == 0, mode == "installed-version", done.stderr)
 
+    def test_control_matrix_keeps_macos_sequential_and_release_critical(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = ci.split("\n  relay-control:\n", 1)[1].split("\n  test:\n", 1)[0]
+        self.assertIn("os: [ubuntu-latest]", job)
+        self.assertEqual(job.count("- os: macos-latest"), 1)
+        self.assertEqual(job.count("if: matrix.os == 'macos-latest' && !cancelled()"), 2)
+        versions = re.findall(r"^ +node-version: (.+)$", job, re.MULTILINE)
+        self.assertEqual(versions, ["${{ matrix.node }}", "'24'", "'26'"])
+        self.assertIn("- os: macos-latest\n            node: '22'", job)
+        engines = json.loads((ROOT / "control/package.json").read_text())["engines"]["node"]
+        for minimum in engines.split(" || "):
+            self.assertIn("'" + minimum.lstrip("^") + "'", job)
+        self.assertIn("RELAY_CONTROL: ${{ needs.relay-control.result }}", ci)
+        self.assertIn('"$RELAY_CONTROL"', ci)
+        check = (ROOT / ".github/actions/check-control/action.yml").read_text()
+        self.assertIn("npm ci --engine-strict", check)
+        self.assertIn("npm run typecheck", check)
+        self.assertIn("npm test", check)
+        self.assertIn("npm audit --omit=dev", check)
+        self.assertIn("SESSION_PEER_CONTROL_INTEGRATION: '1'", check)
+        self.assertNotIn("continue-on-error", job + check)
+        for ref in ACTION_REF.findall(check):
+            self.assertRegex(ref.partition("@")[2], FULL_SHA)
+
     def test_core_matrix_installs_only_the_pinned_source_test_dependency(self):
         requirements = ROOT / ".github/requirements"
         declared = [line for line in (requirements / "test.txt").read_text().splitlines()

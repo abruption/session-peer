@@ -3,7 +3,7 @@
 Independent optional Node project. It does not change the dependency-free Python
 CLI. It is not installed, exposed, or enabled by installing session-peer.
 
-Requires Node 22.x from 22.22.2, Node 24.x from 24.15.0, or Node 26.x, plus npm
+Requires Node 22.x from 22.24.0, Node 24.x from 24.24.0, or Node 26.x from 26.15.1, plus npm
 and a C/C++ build toolchain if the better-sqlite3 prebuilt binary is unavailable.
 OpenSSL is required for test-only certificate fixtures. Use `npm ci` to install
 the versions pinned in `package-lock.json`.
