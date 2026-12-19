@@ -7,9 +7,32 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Resolve supported Node.js range before consulting the runner cache
+      id: runtime
+      shell: bash
+      env:
+        REQUESTED_NODE: ${{ inputs.node-version }}
+      run: |
+        python - <<'PY'
+        import json, os
+        from pathlib import Path
+
+        request = os.environ["REQUESTED_NODE"]
+        engines = json.loads(Path("control/package.json").read_text())["engines"]["node"]
+        ranges = engines.split(" || ")
+        if request.isdigit():
+            [version] = [item for item in ranges if item.startswith("^" + request + ".")]
+        elif "^" + request in ranges:
+            version = request
+        else:
+            raise ValueError("Unexpected Control runtime")
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print(f"version={version}", file=out)
+        PY
     - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
-        node-version: ${{ inputs.node-version }}
+        node-version: ${{ steps.runtime.outputs.version }}
+        check-latest: ${{ startsWith(steps.runtime.outputs.version, '^') }}
         cache: npm
         cache-dependency-path: control/package-lock.json
     - name: Check the selected runtime and rebuild native modules
