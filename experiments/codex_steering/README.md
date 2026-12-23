@@ -1,9 +1,11 @@
 # Opt-in Codex steering experiment (#247)
 
-This is an **unreleased local experiment**, not a new installed CLI mode.
-Existing package rules exclude `experiments/`. Canonical queue/send/wake,
-generated runtime, Relay/SSH, and the Side Session experiment (#245/#246)
-are unchanged.
+This directory contains the original local experiment. Packages exclude
+`experiments/`. For the installed commands introduced in
+[v1.7.0](https://github.com/abruption/session-peer/releases/tag/v1.7.0), see
+[Local Codex steering](../../docs/cli-reference.md#local-codex-steering).
+Ordinary `send` still queues Codex input. The steering commands require a local
+App Server. Relay, SSH and Side Session discovery have separate contracts.
 
 Malformed or contradictory RPC replies, including excessive JSON nesting, are
 refused before input and become `unknown` after a steering attempt. Ordinary
