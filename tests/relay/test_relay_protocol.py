@@ -70,7 +70,32 @@ class RelayLab(unittest.IsolatedAsyncioTestCase):
         self.relay_task = asyncio.create_task(self.receiver.relay_listener(self.url, self.host_token))
         self.invite = self.host.invite({'direct': self.direct, 'relay': self.url})
 
+    async def wait_for_relay_receiver(self):
+        # A direct operation can finish while the relay is still accepting
+        # the listener's socket. Wait for its transport before closing the server.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10  # One maximum reconnect delay plus a WebSocket open timeout.
+        while True:
+            if self.relay_task.cancelled():
+                self.fail('relay listener cancelled before joining the waiting room')
+            if self.relay_task.done():
+                self.relay_task.result()
+                self.fail('relay listener exited before joining the waiting room')
+            room = self.relay.waiting.get('test')
+            if room is not None and 'receiver' in room['members']:
+                return
+            if loop.time() >= deadline:
+                self.fail(f'relay fixture timed out waiting for its receiver (room present: {room is not None})')
+            await asyncio.sleep(.002)
+
     async def asyncTearDown(self):
+        try:
+            if self.relay_server.is_serving() and not self.relay_task.cancelled():
+                await self.wait_for_relay_receiver()
+        finally:
+            await self.close_fixture()
+
+    async def close_fixture(self):
         self.relay_task.cancel()
         await asyncio.gather(self.relay_task, return_exceptions=True)
         self.listener.close()
@@ -206,11 +231,17 @@ class RelayLab(unittest.IsolatedAsyncioTestCase):
 
     async def test_relay_outage_does_not_break_direct(self):
         await self.pair()
-        self.relay_server.close()
-        await self.relay_server.wait_closed()
+        try:
+            await self.wait_for_relay_receiver()
+        finally:
+            self.relay_server.close()
+            await self.relay_server.wait_closed()
+        self.assertFalse(self.relay_server.is_serving())
+        self.assertFalse(self.relay_task.done())
         result = await exchange(self.client, self.host.device, 'list', credential=self.client_token)
         self.assertTrue(result['ok'])
         self.assertEqual(result['route'], 'direct')
+        self.assertFalse(self.relay_task.done())
 
     async def test_pairing_expiry_reuse_and_wrong_secret(self):
         wrong = {**self.invite, 'secret': 'wrong'}
