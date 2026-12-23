@@ -156,6 +156,8 @@ precondition. Neither result includes `lastSeenTarget` or authorizes a retry.
 The source-streamed restart regression uses an owned protocol inbox and a local
 SSH stand-in; it is not evidence of a physical remote host or native agent test.
 
+For handoff sends, an invalid or unsupported `--target-generation` is rejected before preparing an intent or contacting a remote target. Paired devices have a separate identity contract.
+
 Codex queue targets, Antigravity bridges and paired devices do **not** acquire
 this inbox-incarnation guarantee: they report an unsupported generation, and a
 generic pinned send to them is refused before queue/wake. In particular, a

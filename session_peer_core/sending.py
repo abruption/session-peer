@@ -3,10 +3,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
         return cmd_handoff_send(args)
-    expected_generation = getattr(args, "target_generation", None)
-    validate_target_generation(expected_generation)
-    if getattr(args, "device", None) and expected_generation is not None:
-        raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
+    expected_generation = send_generation(args)
     if getattr(args, "device", None):
         return optional_relay().invoke_core(args)
     resolved_address = apply_reply_target(args)

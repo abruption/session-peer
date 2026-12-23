@@ -138,15 +138,7 @@ class ClaudeAdapter(AgentAdapter):
     def submit(self, context: ExecutionContext, text: str) -> SubmissionResult:
         args = context.options
         expected = getattr(args, "target_generation", None)
-        try:
-            session = resolve_target(discover(include_unreachable=True), args.to)
-        except CcPeerError as exc:
-            if expected is not None:
-                raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
-                                         expected_generation=expected) from exc
-            raise
-        if expected is not None:
-            require_claude_generation(session, expected)
+        session = resolve_claude_send_target(args.to, expected)
         revalidate_claude_selection(session)
         # SSH has already framed the sender's message. A receiver-side
         # environment must never supply a second, unrelated sender identity.
