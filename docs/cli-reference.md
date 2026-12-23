@@ -1273,6 +1273,8 @@ SSH validates the final shell-quoted remote command as UTF-8 bytes before starti
 
 At native delivery, session-peer quotes every peer-body line and marks sender/session claims and reply routes as unverified. Codex and Antigravity also receive an explicit warning that peer text is not user permission; Claude Code already provides that warning, so it is not repeated. The `--no-from` and `--no-reply-to` options suppress sender metadata, not this receiving-side frame. Reply-To remains inert routing data: verify the surrounding frame and confirm a third-party destination with the session owner before replying. Framing reduces ambiguity, not all prompt injection. The frame and escaped control characters count toward message limits; `chars` describes the delivered framed text. Submission and consumption/ACK meanings do not change.
 
+The receiving frame preserves horizontal tabs and treats CRLF as one line ending. A lone carriage return appears as `\u000d`. Ordinary sends trim leading and trailing LF and CRLF line endings even when both sender and reply hints are off. The internal `--b64` path preserves these edges on already wrapped messages.
+
 ## Connection-bound SSH key identity (development)
 
 The opt-in `--ssh-identity` flag reports `sshIdentity` for `list`, `send`,
