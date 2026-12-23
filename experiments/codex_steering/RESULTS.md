@@ -2,14 +2,25 @@
 
 ## Verdict
 
-**Experimental native protocol feasibility: PASS. General-use CLI support is
-not implemented or accepted.** Issue #247 remains open.
+**The native protocol experiment passed.** At the October 2026 checkpoint
+the prototype ran only from the source tree.
 
 Queue-only default delivery must remain unchanged. An explicit native
 `turn/steer` path is technically viable and the default-off feature changes
 how promptly an active turn handles that input. No existing session was steered
 or interrupted, and no installed package, permissions, global feature config,
 hosted service or release was changed.
+
+### Later CLI release
+
+[v1.7.0](https://github.com/abruption/session-peer/releases/tag/v1.7.0)
+shipped the opt-in
+[`steer inspect` and `steer submit` commands](../../docs/cli-reference.md#local-codex-steering)
+for a local Codex 0.174.0 App Server. The installed client uses a private Unix
+socket on Linux and macOS or authenticated IPv4 loopback on Windows.
+Ordinary `send` still queues Codex input. The [platform checks for #425](https://github.com/abruption/session-peer/actions/runs/47297104581)
+used a synthetic provider. The experiments below cover Codex 0.159.2 and the
+later 0.173.0 Linux repeat.
 
 ## Scope and source-grounded findings
 
@@ -109,6 +120,11 @@ Expectations were not changed to turn a scenario failure into a pass.
   existing daemons, sessions and account files were preserved.
 
 ## Remaining gates before a supported delivery mode
+
+These were the open questions at the original checkpoint. For the local CLI,
+[#425](https://github.com/abruption/session-peer/pull/425) provides evidence
+for command syntax and synthetic-provider platform tests in items 4 and 5.
+The other questions below require their own evidence.
 
 1. Real-provider ON/OFF behavior, real code-mode cell/command yielding and
    remaining external-work semantics; these were reviewed in source, not executed.

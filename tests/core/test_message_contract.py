@@ -43,6 +43,103 @@ class MessageChecks(unittest.TestCase):
         self.assertLess(len(encoded), 128 * 1024)
 
 
+class SendRequestId(unittest.TestCase):
+    ident = "8dbaa9d6-6a76-431b-8635-d0ae827a4be1"
+
+    def invoke(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = session_peer.main(["send", "--json", "--no-update-notice", *args])
+        return code, json.loads(output.getvalue())
+
+    def test_unsupported_ids_stop_before_input_or_dispatch(self):
+        for target, extra in (
+                ("worker", []), ("worker", ["--dry-run"]),
+                ("codex:" + self.ident, ["--wake"]),
+                ("codex:" + self.ident, ["--host", "a", "--host", "b"]),
+                ("worker", ["--correlation-id", self.ident]),
+                ("worker", ["--host", "a", "--request-ack"]),
+                ("session-peer://v1/reply?agent=claude&session=worker&transport=ssh&host=a", [])):
+            for value in (self.ident, ""):
+                with self.subTest(target=target, extra=extra, value=value), contextlib.ExitStack() as stack:
+                    effects = [stack.enter_context(mock.patch.object(session_peer, name)) for name in
+                               ("read_message", "cmd_handoff_send", "tailscale_status", "sender_identity",
+                                "SshTransport", "LocalTransport", "HandoffLedger", "queue_codex")]
+                    code, result = self.invoke("--to", target, "--request-id", value, *extra)
+                    self.assertEqual(code, 1)
+                    if extra.count("--host") > 1:
+                        self.assertIsInstance(result, list)
+                        self.assertEqual([row["host"] for row in result], ["a", "b"])
+                    for row in result if isinstance(result, list) else [result]:
+                        self.assertFalse(row["ok"])
+                        self.assertEqual(row["reason"], "unsupported_request_id")
+                        self.assertFalse(row["submitted"])
+                        self.assertFalse(row["retryAllowed"])
+                    for effect in effects:
+                        effect.assert_not_called()
+
+    def test_structured_preview_does_not_echo_the_id(self):
+        uri = "session-peer://v1/reply?agent=codex&session=" + self.ident + "&transport=local"
+        code, result = self.invoke("--to", uri, "--dry-run", "--explain-json", "--request-id", self.ident)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["refusalReason"], "unsupported_request_id")
+        self.assertEqual(result["checked"]["agent"], "codex")
+        self.assertEqual(result["limitations"]["submission"], "not_attempted")
+        self.assertNotIn(self.ident, json.dumps(result))
+
+    def test_device_ids_reach_only_the_device_dispatcher(self):
+        with mock.patch.object(session_peer, "optional_relay") as relay, \
+             mock.patch.object(session_peer, "read_message") as read:
+            argv = ["send", "--device", "a" * 64, "--to", "review", "--no-update-notice",
+                    "--message", "hi", "--request-id"]
+            for invalid in ("", "invalid", self.ident.upper()):
+                code, result = self.invoke(*argv[1:], invalid)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["reason"], "invalid_request_id")
+                self.assertFalse(result["submitted"])
+                self.assertFalse(result["retryAllowed"])
+                relay.assert_not_called()
+                read.assert_not_called()
+            relay.return_value.invoke_core.return_value = 0
+            self.assertEqual(session_peer.main([*argv, self.ident]), 0)
+            self.assertEqual(relay.return_value.invoke_core.call_args.args[0].request_id, self.ident)
+
+    def test_bridge_id_validation_precedes_input_and_reply_resolution(self):
+        uri = "session-peer://v1/reply?agent=antigravity&session=" + self.ident
+        for target in ("antigravity:" + self.ident, uri + "&transport=local",
+                       uri + "&transport=ssh&host=fixture"):
+            for value, reason in (("", "invalid_uuid"), ("invalid", "invalid_uuid"),
+                                  (self.ident, "request_id_requires_generation")):
+                with self.subTest(target=target, value=value), \
+                     mock.patch.object(session_peer, "read_message") as read, \
+                     mock.patch.object(session_peer, "is_self_ssh_destination") as resolve, \
+                     mock.patch.object(session_peer, "agy_rpc") as rpc:
+                    code, result = self.invoke("--to", target, "--request-id", value)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["reason"], reason)
+                    self.assertFalse(result["submitted"])
+                    self.assertFalse(result["retryAllowed"])
+                    read.assert_not_called()
+                    resolve.assert_not_called()
+                    rpc.assert_not_called()
+
+    def test_bridge_id_still_requires_a_generation_and_is_forwarded(self):
+        uri = "session-peer://v1/reply?agent=antigravity&session=" + self.ident + "&transport=local"
+        args = session_peer.build_parser().parse_args(
+            ["send", "--to", uri, "--antigravity-generation", self.ident, "--request-id", self.ident])
+        session_peer.check_send_request_id(args)
+        session_peer.apply_reply_target(args)
+        adapter = session_peer.AGENTS.get("antigravity")
+        adapter.validate_send(args)
+        self.assertEqual(adapter.remote_options(args)[-2:], ["--request-id", self.ident])
+        args.antigravity_generation = None
+        with self.assertRaisesRegex(session_peer.CcPeerError, "request_id_requires_generation"):
+            adapter.validate_send(args)
+        args.request_id = ""
+        with self.assertRaisesRegex(session_peer.CcPeerError, "invalid_uuid"):
+            adapter.validate_send(args)
+
+
 class TargetResolution(unittest.TestCase):
     @staticmethod
     def session(pid, name, reachable=True):
@@ -260,6 +357,91 @@ class Envelope(unittest.TestCase):
 
 
 class OwnSession(unittest.TestCase):
+    def sender(self, rows, *, pipe=None):
+        environment = {"CLAUDE_CODE_MESSAGING_SOCKET": pipe or "/tmp/1032.sock",
+                       "CODEX_THREAD_ID": "01900000-0000-7000-8000-000000000001"}
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(session_peer, "IS_WINDOWS", bool(pipe)), \
+             mock.patch.object(session_peer, "discover", return_value=rows) as discover:
+            sender = session_peer.sender_agent()
+        discover.assert_called_once_with(include_unreachable=True)
+        self.assertEqual(sender["agent"], "claude")
+        return {**sender, "host": "sender.example"}
+
+    def test_numeric_name_replies_resolve_to_sender_even_with_pid_collision(self):
+        other = TargetResolution.session(4521, "other")
+        for name in ("4521", "004521", "４５２１", "0", "1", "12345678901"):
+            owner = TargetResolution.session(1032, name)
+            for rows in ([owner], [other, owner]):
+                with self.subTest(name=name, collision=len(rows) > 1):
+                    identity = self.sender(rows)
+                    self.assertEqual(identity["id"], name)
+                    self.assertEqual(identity["target"], "1032")
+                    for local in (True, False):
+                        route = session_peer.reply_route(identity, local)
+                        self.assertEqual(route["status"], "verified" if local else "unverified")
+                        address = session_peer.parse_reply_address(route["uri"])
+                        self.assertIs(session_peer.resolve_target(rows, address["target"]), owner)
+                        with mock.patch.object(session_peer, "IS_WINDOWS", False):
+                            line = session_peer._reply_from_identity(identity, local)
+                        self.assertIn("--to 1032 --no-reply-to", line)
+        self.assertIs(session_peer.resolve_target([other, owner], "4521"), other)
+
+    def test_replies_use_a_name_only_if_it_selects_the_owner(self):
+        for name, expected in (("team:api", "team:api"), ("²", "²"), ("api", "1032"),
+                               ("codex:worker", "1032"), ("4521\nother", "1032"), (None, "1032"),
+                               ("a" * (session_peer.MAX_REPLY_ADDRESS_CHARS + 1), "1032")):
+            rows = [TargetResolution.session(1032, name), TargetResolution.session(5234, "API")]
+            with self.subTest(name=name):
+                self.assertEqual(self.sender(rows)["target"], expected)
+
+    def test_unresolved_owner_keeps_claude_identity_without_reply_hints(self):
+        owner = TargetResolution.session(1032, "4521")
+        stale = {**TargetResolution.session(1032, "old", False), "alive": False}
+        for rows in ([stale, owner], [owner, stale]):
+            self.assertEqual(self.sender(rows)["target"], "1032")
+        incomplete = session_peer.ClaudeSessions()
+        incomplete.append(owner)
+        incomplete.errors.append("session_record_unavailable")
+        for rows in ([stale], [owner, owner.copy()], incomplete):
+            with self.subTest(rows=rows):
+                sender = self.sender(rows)
+                self.assertIsNone(session_peer.reply_route(sender, local=True))
+                self.assertIsNone(session_peer.reply_route(sender, local=False))
+                text = session_peer.wrap_message("hi", None, True, True, True, sender)
+                self.assertIn("From: claude:", text)
+                self.assertNotIn("Reply", text)
+
+    def test_windows_numeric_sender_uses_the_pipe_owners_pid(self):
+        pipe = r"\\.\pipe\LOCAL\cc-msg-4521.sock"
+        owner = {**TargetResolution.session(1032, "4521"), "socket": pipe}
+        identity = self.sender([owner, TargetResolution.session(4521, "other")], pipe=pipe.upper())
+        with mock.patch.object(session_peer, "IS_WINDOWS", True):
+            address = session_peer.reply_address(identity, local=True)
+            self.assertIn(address, session_peer._reply_from_identity(identity, local=True))
+            self.assertEqual(session_peer.parse_reply_address(address)["target"], "1032")
+
+    def test_numeric_sender_cli_agrees_with_body_and_dry_run_reply(self):
+        owner = TargetResolution.session(1032, "4521")
+        rows = [owner, TargetResolution.session(4521, "other")]
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/1032.sock",
+                                           "USERNAME": "fixture"}, clear=True), \
+             mock.patch.object(session_peer, "discover", return_value=rows), \
+             mock.patch.object(session_peer, "detect_reply_host", return_value=None), \
+             mock.patch.object(session_peer, "post_to_socket") as post, \
+             contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = session_peer.main(["send", "--to", "other", "--json", "--no-update-notice", "hi"])
+            self.assertEqual(code, 0, stdout.getvalue())
+            address = json.loads(stdout.getvalue())["replyRoute"]["uri"]
+            self.assertIn("Reply-To: " + address, post.call_args.args[1])
+            stdout.seek(0)
+            stdout.truncate()
+            code = session_peer.main(["send", "--to", address, "--json", "--dry-run", "--no-from",
+                                      "--no-reply-to", "--no-update-notice", "thanks"])
+            self.assertEqual(code, 0, stdout.getvalue())
+            self.assertEqual(json.loads(stdout.getvalue())["target"]["pid"], 1032)
+            post.assert_called_once()
+
     def test_reads_pid_from_the_exported_socket_path(self):
         rows = [{"pid": 4011, "name": "worker", "reachable": True}]
         with mock.patch.dict(os.environ,

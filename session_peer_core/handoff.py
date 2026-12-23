@@ -1217,11 +1217,9 @@ def handoff_binding(args, text):
     generation = None
     session = None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "claude":
-        session = resolve_target(discover(include_unreachable=True), args.to)
-        generation = claude_generation(session)
         requested = getattr(args, "target_generation", None)
-        if requested is not None:
-            require_claude_generation(session, requested)
+        session = resolve_claude_send_target(args.to, requested)
+        generation = requested if requested is not None else claude_generation(session)
     target = str(session["pid"]) if session else args.to
     home = str(codex_home(args)) if adapter.name == "codex" else None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "codex":
@@ -1374,7 +1372,13 @@ def cmd_handoff_send(args):
     total = getattr(args, "_handoff_fixed_total", None)
     total = handoff_now() + args.wait_timeout if total is None else total
     cutoff = total - 5
+    expected_generation = send_generation(args)
     address = parse_reply_address(args.to)
+    if expected_generation is not None:
+        target = address["target"] if address else args.to
+        if AGENTS.for_target(target).name != "claude":
+            raise generation_refused("unsupported_target_generation",
+                                     "This native transport cannot atomically bind an inbox incarnation; nothing sent")
     if args.host or address is not None and address["transport"] == "ssh":
         return cmd_handoff_remote_send(args, cutoff, total)
     if args.dry_run and (args.request_ack or args.observe_delivery or args.wait_for):

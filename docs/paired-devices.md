@@ -410,6 +410,21 @@ and `--admission-file /private/client.token`. Cleartext `ws://` is restricted to
 loopback for isolated testing. Receiver readiness output confirms its local listener;
 `relayReadyConfirmed: false` intentionally does not claim end-to-end relay readiness.
 
+## List paired devices together
+
+Run `list --paired` to query only paired receivers in one existing private state directory. This explicitly contacts multiple devices. Local sessions are excluded. Use `list --device` for one receiver. Plain `list` and `--all` keep their existing scope.
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
+
+Each receiver applies its own list policy. Results group the permitted target aliases by device and route. Use `--agent` to filter them. Route selection supports `--device-route` with `auto`, `direct` or `relay`. Only use `--relay-admission-file` with a common relay endpoint. Use single-device discovery for saved logins. The command performs no pairing, login, send or wake.
+
+Up to 16 receivers are queried, two at a time, with up to 10 seconds per peer, 30 seconds overall and 2 seconds of cleanup. The command reports up to 256 sessions per peer and limits JSON output to 256 KiB. `complete` is false if a peer failed or results were omitted. The exit code is 0 for a complete result, 1 for an incomplete result and 130 for interruption. Keep successful rows and check each peer's `status` before interpreting an empty list.
+
+The snapshot reader accepts a local state database and sidecars totaling up to 64 MiB. It compares two reads and lets SQLite open a temporary private copy of the database and WAL. The copy is removed before network access. An unstable or unsafe snapshot is refused. The receiver's current policy determines access.
+The command requires Python 3.11+ and the `relay` extra on a supported POSIX system. Each worker uses a private directory under `/tmp` for the short-lived SQLite copy. It excludes identity key and login files. A forced system shutdown can leave a private copy behind. During a request, a shared lock protects the selected identity, so a concurrent rotation or restore may report busy. Each requested route is checked again before listing. A list result is a point-in-time observation. It supplies no evidence of message receipt.
+
 ## List, send and reconcile
 
 ```sh

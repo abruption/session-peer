@@ -210,7 +210,8 @@ PREFLIGHT_REFUSAL_REASONS = frozenset({
     "sqlite_home_configuration", "sqlite_home_system_configuration",
     "sqlite_home_managed_configuration", "sqlite_home_project_configuration",
     "consumer_directory_unverifiable", "storage_config_unverifiable",
-    "unsupported_target_generation", "state_db_missing", "thread_not_yet_persisted",
+    "unsupported_target_generation", "unsupported_request_id", "invalid_request_id",
+    "invalid_uuid", "request_id_requires_generation", "state_db_missing", "thread_not_yet_persisted",
 })
 
 

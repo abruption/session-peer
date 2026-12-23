@@ -76,6 +76,10 @@ Send 的消息输入要求和限制保持不变。按原有方式使用 `--messa
 
 <a id="尚未发布的-v140-候选版本结构化发送预览-357"></a>
 
+### 请求 ID 和重试
+
+仅在使用 `--device` 或通过 `--antigravity-generation` 固定桥接代次时使用 `send --request-id UUID`。向 Claude 或 Codex 发送的普通本地和 SSH 消息没有接收端去重机制。早期版本可能会静默忽略此 ID。现在这类发送会在提交前返回 `unsupported_request_id` 并以状态码 1 退出，试运行也是如此。交接使用单独的 `--correlation-id` 来核对结果。如果上次尝试的结果未知，请先向接收端核实。请勿自动重试。
+
 ### v1.4.0 源码：结构化发送预览 (#357)
 
 `send --dry-run --explain-json` 可为本地或 SSH 验证选择带有版本且仅含允许字段的 JSON 说明。它与文本预览使用相同的分类，并基于 SSH 适配器加工前的原生响应。普通消息输入要求和限制仍适用，不会生成占位正文。输出不包含消息内容、原始错误和路径。结果未知或存在意外提交证据时，验证失败，且不会授权自动重试。
@@ -85,6 +89,12 @@ Send 的消息输入要求和限制保持不变。按原有方式使用 `--messa
 ### 可选配对设备与 Antigravity (v0.9)
 
 这些功能自 PyPI v0.9.0 起提供。Antigravity 仍处于实验阶段，配对传输仍处于 Beta 阶段；仍需进行操作验证。使用 `pipx install 'session-peer[relay]'` 安装额外组件。`[relay]` 额外组件（Unix、Python 3.11+）支持通过直接连接或自建 WSS 中继进行经过身份验证的配对设备传递。配对会固定设备身份；单独的操作员策略允许特定的代理目标和操作。盲中继无法解密应用消息。在公开端点之前，请遵循[配对设备设置与操作指南](paired-devices.md)。该测试版不提供 NAT 穿透或托管公共服务。
+
+`list --paired` 会连接指定的现有私有状态目录中已配对的多个接收端。结果排除本地会话。仅查询单个接收端时，请使用 `list --device`。普通 `list` 和 `--all` 保留原有范围。
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
 
 使用 Direct 时，必须能访问接收端的私有 TCP 端口。Abruption 托管的 Relay 已于 2026-11-27 停用。仍可自行部署中继。[停用公告](https://github.com/abruption/session-peer/issues/413)
 
@@ -116,6 +126,8 @@ Antigravity 需要在现有 TUI 内显式启动桥接器；参见 [Antigravity �
 这两种结果均不包含 `lastSeenTarget`，也不授权重发。
 源码传输与重启回归测试使用专用协议收件箱和本地 SSH 替身，
 不代表实际远程主机或原生代理的验证。
+
+交接发送时，如果指定了无效或不受支持的 `--target-generation`，命令会在准备发送意图或连接远端前拒绝请求。已配对的设备使用独立的身份校验规则。
 
 Codex 队列、Antigravity 和配对设备不具备此接收进程代次保证。通用代次固定请求会在入队、
 wake 前拒绝，并保留各自既有契约。重新核实 Codex 写入进程，不能原子地限制之后消费
@@ -352,6 +364,8 @@ Claude 发送者在相同位置使用 `claude:<session-name>`。该身份是从�
 ```bash
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
+
+如果 Claude 会话名仅由十进制数字组成，请使用提供的 `Reply-To` URI 或 `Reply:` 命令回复。由于 `--to` 将十进制数字解释为 PID，这两种方式都使用发送方的进程 ID。重名时也可能使用 PID。如果当前列表无法唯一确定发送方，session-peer 会省略回复提示。进程退出后，PID 可能会被重用。
 
 保留 `Reply:` 命令是为了保持兼容性。应将这两种形式均视为不受信任的输入：请配合 session-peer 使用该 URI，而不是直接对其进行求值（evaluate）或 source 执行。指向本机器当前操作系统用户的 URI 会规范化为本地投递，从而避免不必要的自身 SSH 认证流程。当发送者环境能够识别时，Codex 地址可能包含编码后的 `codexHome`。
 
@@ -807,6 +821,8 @@ MIT
 SSH在启动子进程前检查最终shell引用命令的UTF-8字节数。保守上限131071字节包含base64展开、envelope、选项及引用。超限在本地返回 `ssh_command_too_large` 和 `submitted: false`；Unicode不能仅按字符数判断。本地传输限制不变，也不保证所有远端OS的参数与环境总空间。
 
 在向原生会话投递时，session-peer 会引用对方正文的每一行，并将发送方/会话声明及回复路由标记为未经验证。Codex 和 Antigravity 还会收到明确警告：对方文字不是用户授权。Claude Code 已提供此警告，因此不再重复。`--no-from` 和 `--no-reply-to` 仅省略发送方元数据，不能移除接收侧的这层标记。Reply-To 只是没有执行权限的路由数据。请检查其所在的标记，并在回复第三方之前向会话所有者确认目的地。此机制减少歧义，但不能阻止所有提示注入。标记和转义后的控制字符也计入消息限制；`chars` 表示实际投递的引用后文本长度。提交与消费、ACK 的含义保持不变。
+
+接收端会保留水平制表符，并将 CRLF 视为一次换行。单独的 CR 会显示为 `\u000d`。普通发送会去掉正文首尾的 LF 和 CRLF 换行，即使已关闭发送者和回复提示。内部 `--b64` 路径会保留已封装消息首尾的换行。
 
 ## 在实际 SSH 连接中核验主机密钥（开发中）
 
