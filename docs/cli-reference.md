@@ -95,6 +95,10 @@ For send, the normal message requirement and limits still apply: supply `--messa
 
 <a id="unreleased-v140-candidate-structured-send-preview-357"></a>
 
+### Request IDs and retries
+
+Use `send --request-id UUID` only with `--device` or with an Antigravity bridge pinned by `--antigravity-generation`. Ordinary local and SSH sends to Claude or Codex have no receiver-side duplicate suppression. Earlier versions could silently ignore the ID. These sends now return `unsupported_request_id` and exit 1 before submission, including during dry runs. Handoff uses a separate `--correlation-id` for reconciliation. If the result of an earlier attempt is unknown, check with the receiver before taking further action. Never retry automatically.
+
 ### v1.4.0 source: structured send preview (#357)
 
 `send --dry-run --explain-json` opts into a versioned, allowlisted JSON explanation for local or SSH validation. It uses the same classification as the text preview and the native response before SSH adapter shaping. Normal message inputs and limits apply; no placeholder body is generated. The output excludes message contents, raw errors and paths. Unknown or unexpected submission evidence fails validation and does not authorize automatic retry.
