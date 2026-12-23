@@ -327,7 +327,8 @@ class OwnSession(unittest.TestCase):
     def test_numeric_sender_cli_agrees_with_body_and_dry_run_reply(self):
         owner = TargetResolution.session(1032, "4521")
         rows = [owner, TargetResolution.session(4521, "other")]
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/1032.sock"}, clear=True), \
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/1032.sock",
+                                           "USERNAME": "fixture"}, clear=True), \
              mock.patch.object(session_peer, "discover", return_value=rows), \
              mock.patch.object(session_peer, "detect_reply_host", return_value=None), \
              mock.patch.object(session_peer, "post_to_socket") as post, \
