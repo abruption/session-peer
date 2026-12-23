@@ -3014,6 +3014,16 @@ def detect_reply_host() -> str | None:
     return None
 
 
+def _claude_reply_target(session: dict) -> str:
+    """Choose a selector that the send command interprets as a Claude target."""
+    name = session["name"]
+    if (not name or name.isdecimal() or not name.isprintable() or len(name) > MAX_REPLY_ADDRESS_CHARS
+            or name.startswith(("-", REPLY_ADDRESS_SCHEME + ":"))
+            or AGENTS.for_target(name).name != "claude"):
+        return str(session["pid"])
+    return name
+
+
 def own_session() -> dict | None:
     """The session this process is running inside, if any.
 
@@ -3025,20 +3035,35 @@ def own_session() -> dict | None:
     socket_path = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
     if not socket_path:
         return None
-    match = re.search(r"(\d+)\.sock$", socket_path)
-    if match:
-        pid = int(match.group(1))
-        for session in discover(include_unreachable=True):
-            if session["pid"] == pid:
-                return session
+    pipe = IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\")
+    match = None if pipe else re.search(r"(\d+)\.sock$", socket_path)
+    if not match and not pipe:
         return None
-    if IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\"):
-        # A Windows named pipe carries no pid; match the exported path itself.
-        for session in discover(include_unreachable=True):
-            candidate = session.get("socket")
-            if candidate and candidate.lower() == socket_path.lower():
-                return session
-    return None
+    if match:
+        pid = parse_claude_pid(match.group(1))
+        if pid is None:
+            return None
+    sessions = discover(include_unreachable=True)
+    if match:
+        matches = [row for row in sessions if row["pid"] == pid]
+    else:
+        matches = [row for row in sessions
+                   if (row.get("socket") or "").lower() == socket_path.lower()]
+    if not matches:
+        return None
+
+    # Keep the sender's identity even if discovery cannot prove a return route.
+    # Use the same inventory and resolver as send, including profile errors.
+    live = [row for row in matches if row["reachable"]]
+    if len(live) == 1:
+        owner = live[0]
+        for target in dict.fromkeys((_claude_reply_target(owner), str(owner["pid"]))):
+            try:
+                if resolve_target(sessions, target) is owner:
+                    return {**owner, "replyTarget": target}
+            except CcPeerError:
+                continue
+    return {**(live or matches)[0], "replyTarget": None}
 
 
 def sender_agent() -> dict | None:
@@ -3046,7 +3071,8 @@ def sender_agent() -> dict | None:
     session = own_session()
     if session is not None:
         name = session["name"] or str(session["pid"])
-        return {"agent": "claude", "id": str(name).splitlines()[0], "target": str(name)}
+        target = session["replyTarget"] if "replyTarget" in session else _claude_reply_target(session)
+        return {"agent": "claude", "id": name.splitlines()[0], "target": target}
 
     thread = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")
     if thread:
@@ -3130,15 +3156,26 @@ def peer_delivery_message(text: str, agent: str, peer_fingerprint: str | None = 
     lines.append("BEGIN QUOTED PEER BODY (every body line starts with | )")
     # Neutralize alternate line separators, terminal controls and bidi format
     # characters; a body cannot create an unquoted envelope field or delimiter.
-    for line in text.split("\n"):
+    for line in text.replace("\r\n", "\n").split("\n"):
         safe = "".join(
             "\\u{:04x}".format(ord(char))
-            if (ord(char) < 32 or 127 <= ord(char) <= 159
-                or char in "\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+            if ((ord(char) < 32 and char != "\t") or 127 <= ord(char) <= 159
+                or char in "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e"
+                           "\u2066\u2067\u2068\u2069")
             else char for char in line)
         lines.append("| " + safe)
     lines.append("END QUOTED PEER BODY")
     return "\n".join(lines)
+
+
+def _strip_message_newlines(text: str) -> str:
+    """Trim complete LF and CRLF endings. Only the receiver normalizes interior lines."""
+    start, end = 0, len(text)
+    while text.startswith(("\n", "\r\n"), start):
+        start += 2 if text[start] == "\r" else 1
+    while end > start and text[end - 1] == "\n":
+        end -= 2 if text.endswith("\r\n", start, end) else 1
+    return text[start:end]
 
 
 def wrap_message(
@@ -3158,7 +3195,10 @@ def wrap_message(
     header = _from_identity(identity) if with_from else None
     footer = _reply_from_identity(identity, local=local_reply) if with_reply else None
     address = reply_address(identity, local=local_reply) if with_reply else None
-    body = text.strip("\n")
+    body = _strip_message_newlines(text)
+    if (address or footer) and body.endswith("\r"):
+        # Otherwise the footer's separator would turn a lone CR into CRLF.
+        body = body[:-1] + "\\u000d"
     parts = ([header, ""] if header else []) + [body]
     if address or footer:
         parts += ["", "---"]
@@ -3186,7 +3226,7 @@ def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     if not replyable:
         return text
     session = own_session()
-    if session is None:
+    if session is None or session.get("reachable") is False:
         return text
     socket_path = str(session.get("socket") or "")
     if not socket_path:
@@ -3212,7 +3252,10 @@ def reply_address(identity: dict | None, local: bool = False) -> str | None:
         return None
     agent = identity["agent"]
     AGENTS.get(agent)
-    identifier = _safe_reply_value(str(identity["id"]), "session")
+    identifier = identity.get("target", identity["id"]) if agent == "claude" else identity["id"]
+    if identifier is None:
+        return None
+    identifier = _safe_reply_value(str(identifier), "session")
     host = identity.get("host")
     if not local and not host:
         return None
@@ -3343,7 +3386,7 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
     if identity is None:
         return None
     target, host = identity["target"], identity["host"]
-    if not host and not local:
+    if target is None or (not host and not local):
         return None
     script = Path(__file__).resolve()
     if IS_WINDOWS:
