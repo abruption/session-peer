@@ -11,6 +11,14 @@ class MessageArgumentParser(argparse.ArgumentParser):
         return super()._get_values(action, arg_strings)
 
 
+class DeviceStateAction(argparse.Action):
+    """Remember duplicate state selection for the opt-in aggregate only."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            namespace._multiple_device_states = True
+        setattr(namespace, self.dest, values)
+
+
 class HumanArgumentParser(MessageArgumentParser):
     def parse_known_args(self, args=None, namespace=None):
         values = list(sys.argv[1:] if args is None else args)
@@ -105,6 +113,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(listing)
     listing.add_argument("--agent", choices=AGENTS.names(), default=None,
                          help="filter by agent (default: all registered adapters)")
+    listing.add_argument("--paired", action="store_true",
+                         help="list only permitted sessions on paired devices in one explicit --device-state")
     listing.add_argument("--preset", action=PresetSingleUseAction, metavar="NAME", help="use one saved local or SSH route, not a saved receiver")
     home_help = ("select one Codex home on the destination (default: CODEX_HOME or ~/.codex); "
                  "set explicitly for Orca/multiple homes")
@@ -272,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
     for sub in (listing, sending, doctor):
         sub.add_argument('--antigravity-home', help='filter registered Antigravity home on the destination')
     sending.add_argument('--antigravity-generation', help='require this registered bridge generation')
-    sending.add_argument('--request-id', help='attempt UUID for paired-device journaling or generation-pinned Antigravity deduplication')
+    sending.add_argument('--request-id', help='attempt UUID for paired devices or generation-pinned Antigravity only')
     bridge = subparsers.add_parser('antigravity-bridge', help='opt-in bridge; start inside the target agy TUI tool environment')
     bridge.add_argument('action', choices=('serve', 'stop'))
     bridge.add_argument('--thread', required=True, help='exact existing Antigravity conversation UUID')
@@ -283,7 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for sub in (listing, sending):
         sub.add_argument('--device', help='paired receiver fingerprint; exclusive with --host')
-        sub.add_argument('--device-state', help='local device state directory')
+        sub.add_argument('--device-state', action=DeviceStateAction, help='local device state directory')
         sub.add_argument('--device-route', choices=('auto', 'direct', 'relay'), default='auto')
         sub.add_argument('--relay-admission-file', help='private client admission credential file')
         sub.add_argument('--relay-login', action='store_true', help='use an explicitly saved device login for relay admission')
@@ -422,6 +432,20 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
+    if getattr(args, "paired", False):
+        if "--paired" not in raw_argv:
+            parser.error("spell out --paired to query paired devices")
+        if not args.device_state or getattr(args, "_multiple_device_states", False):
+            parser.error("--paired requires exactly one explicit --device-state")
+        if args.relay_admission_file is not None and (not args.relay_admission_file or args.device_route == "direct"):
+            parser.error("--paired requires a nonempty admission path and a relay-capable route")
+        if preset_explicit_options(parser) & {
+                "--device", "--host", "--preset", "--all", "--codex-home", "--codex-bin",
+                "--codex-source-limit", "--antigravity-home", "--with-target-generation",
+                "--ssh-opt", "--ssh-config", "--trust-ssh-config", "--ssh-identity",
+                "--require-ssh-host-key", "--relay-login"}:
+            parser.error("--paired conflicts with local, SSH, single-device and login options")
+        args.no_update_notice = True
     if getattr(args, "preset", None) is not None:
         args._preset_explicit_options = sorted(preset_explicit_options(parser))
     output_format = getattr(args, "output_format", None)

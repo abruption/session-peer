@@ -2729,6 +2729,29 @@ def generation_refused(reason: str, message: str, *, expected_generation=None) -
     return CcPeerError(message, details)
 
 
+def send_generation(args: argparse.Namespace) -> str | None:
+    """Reject malformed and paired-device inbox pins before preparing a send."""
+    expected = getattr(args, "target_generation", None)
+    validate_target_generation(expected)
+    if expected is not None and getattr(args, "device", None):
+        raise generation_refused("unsupported_target_generation",
+                                 "Paired devices use a separate generation contract")
+    return expected
+
+
+def resolve_claude_send_target(target: str, expected: str | None) -> dict:
+    try:
+        session = resolve_target(discover(include_unreachable=True), target)
+    except CcPeerError as exc:
+        if expected is not None:
+            raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
+                                     expected_generation=expected) from exc
+        raise
+    if expected is not None:
+        require_claude_generation(session, expected)
+    return session
+
+
 def process_generation(pid: int) -> str | None:
     """Use native creation evidence, never the second-resolution ps display."""
     if type(pid) is not int or pid <= 1:
@@ -3014,6 +3037,16 @@ def detect_reply_host() -> str | None:
     return None
 
 
+def _claude_reply_target(session: dict) -> str:
+    """Choose a selector that the send command interprets as a Claude target."""
+    name = session["name"]
+    if (not name or name.isdecimal() or not name.isprintable() or len(name) > MAX_REPLY_ADDRESS_CHARS
+            or name.startswith(("-", REPLY_ADDRESS_SCHEME + ":"))
+            or AGENTS.for_target(name).name != "claude"):
+        return str(session["pid"])
+    return name
+
+
 def own_session() -> dict | None:
     """The session this process is running inside, if any.
 
@@ -3025,20 +3058,35 @@ def own_session() -> dict | None:
     socket_path = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
     if not socket_path:
         return None
-    match = re.search(r"(\d+)\.sock$", socket_path)
-    if match:
-        pid = int(match.group(1))
-        for session in discover(include_unreachable=True):
-            if session["pid"] == pid:
-                return session
+    pipe = IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\")
+    match = None if pipe else re.search(r"(\d+)\.sock$", socket_path)
+    if not match and not pipe:
         return None
-    if IS_WINDOWS and socket_path.lower().startswith("\\\\.\\pipe\\"):
-        # A Windows named pipe carries no pid; match the exported path itself.
-        for session in discover(include_unreachable=True):
-            candidate = session.get("socket")
-            if candidate and candidate.lower() == socket_path.lower():
-                return session
-    return None
+    if match:
+        pid = parse_claude_pid(match.group(1))
+        if pid is None:
+            return None
+    sessions = discover(include_unreachable=True)
+    if match:
+        matches = [row for row in sessions if row["pid"] == pid]
+    else:
+        matches = [row for row in sessions
+                   if (row.get("socket") or "").lower() == socket_path.lower()]
+    if not matches:
+        return None
+
+    # Keep the sender's identity even if discovery cannot prove a return route.
+    # Use the same inventory and resolver as send, including profile errors.
+    live = [row for row in matches if row["reachable"]]
+    if len(live) == 1:
+        owner = live[0]
+        for target in dict.fromkeys((_claude_reply_target(owner), str(owner["pid"]))):
+            try:
+                if resolve_target(sessions, target) is owner:
+                    return {**owner, "replyTarget": target}
+            except CcPeerError:
+                continue
+    return {**(live or matches)[0], "replyTarget": None}
 
 
 def sender_agent() -> dict | None:
@@ -3046,7 +3094,8 @@ def sender_agent() -> dict | None:
     session = own_session()
     if session is not None:
         name = session["name"] or str(session["pid"])
-        return {"agent": "claude", "id": str(name).splitlines()[0], "target": str(name)}
+        target = session["replyTarget"] if "replyTarget" in session else _claude_reply_target(session)
+        return {"agent": "claude", "id": name.splitlines()[0], "target": target}
 
     thread = os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_SESSION_ID")
     if thread:
@@ -3130,15 +3179,26 @@ def peer_delivery_message(text: str, agent: str, peer_fingerprint: str | None = 
     lines.append("BEGIN QUOTED PEER BODY (every body line starts with | )")
     # Neutralize alternate line separators, terminal controls and bidi format
     # characters; a body cannot create an unquoted envelope field or delimiter.
-    for line in text.split("\n"):
+    for line in text.replace("\r\n", "\n").split("\n"):
         safe = "".join(
             "\\u{:04x}".format(ord(char))
-            if (ord(char) < 32 or 127 <= ord(char) <= 159
-                or char in "\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+            if ((ord(char) < 32 and char != "\t") or 127 <= ord(char) <= 159
+                or char in "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e"
+                           "\u2066\u2067\u2068\u2069")
             else char for char in line)
         lines.append("| " + safe)
     lines.append("END QUOTED PEER BODY")
     return "\n".join(lines)
+
+
+def _strip_message_newlines(text: str) -> str:
+    """Trim complete LF and CRLF endings. Only the receiver normalizes interior lines."""
+    start, end = 0, len(text)
+    while text.startswith(("\n", "\r\n"), start):
+        start += 2 if text[start] == "\r" else 1
+    while end > start and text[end - 1] == "\n":
+        end -= 2 if text.endswith("\r\n", start, end) else 1
+    return text[start:end]
 
 
 def wrap_message(
@@ -3158,7 +3218,10 @@ def wrap_message(
     header = _from_identity(identity) if with_from else None
     footer = _reply_from_identity(identity, local=local_reply) if with_reply else None
     address = reply_address(identity, local=local_reply) if with_reply else None
-    body = text.strip("\n")
+    body = _strip_message_newlines(text)
+    if (address or footer) and body.endswith("\r"):
+        # Otherwise the footer's separator would turn a lone CR into CRLF.
+        body = body[:-1] + "\\u000d"
     parts = ([header, ""] if header else []) + [body]
     if address or footer:
         parts += ["", "---"]
@@ -3186,7 +3249,7 @@ def claude_peer_envelope(text: str, replyable: bool = True) -> str:
     if not replyable:
         return text
     session = own_session()
-    if session is None:
+    if session is None or session.get("reachable") is False:
         return text
     socket_path = str(session.get("socket") or "")
     if not socket_path:
@@ -3212,7 +3275,10 @@ def reply_address(identity: dict | None, local: bool = False) -> str | None:
         return None
     agent = identity["agent"]
     AGENTS.get(agent)
-    identifier = _safe_reply_value(str(identity["id"]), "session")
+    identifier = identity.get("target", identity["id"]) if agent == "claude" else identity["id"]
+    if identifier is None:
+        return None
+    identifier = _safe_reply_value(str(identifier), "session")
     host = identity.get("host")
     if not local and not host:
         return None
@@ -3343,7 +3409,7 @@ def _reply_from_identity(identity: dict | None, local: bool = False) -> str | No
     if identity is None:
         return None
     target, host = identity["target"], identity["host"]
-    if not host and not local:
+    if target is None or (not host and not local):
         return None
     script = Path(__file__).resolve()
     if IS_WINDOWS:
@@ -5020,7 +5086,8 @@ PREFLIGHT_REFUSAL_REASONS = frozenset({
     "sqlite_home_configuration", "sqlite_home_system_configuration",
     "sqlite_home_managed_configuration", "sqlite_home_project_configuration",
     "consumer_directory_unverifiable", "storage_config_unverifiable",
-    "unsupported_target_generation", "state_db_missing", "thread_not_yet_persisted",
+    "unsupported_target_generation", "unsupported_request_id", "invalid_request_id",
+    "invalid_uuid", "request_id_requires_generation", "state_db_missing", "thread_not_yet_persisted",
 })
 
 
@@ -5792,15 +5859,7 @@ class ClaudeAdapter(AgentAdapter):
     def submit(self, context: ExecutionContext, text: str) -> SubmissionResult:
         args = context.options
         expected = getattr(args, "target_generation", None)
-        try:
-            session = resolve_target(discover(include_unreachable=True), args.to)
-        except CcPeerError as exc:
-            if expected is not None:
-                raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
-                                         expected_generation=expected) from exc
-            raise
-        if expected is not None:
-            require_claude_generation(session, expected)
+        session = resolve_claude_send_target(args.to, expected)
         revalidate_claude_selection(session)
         # SSH has already framed the sender's message. A receiver-side
         # environment must never supply a second, unrelated sender identity.
@@ -5911,6 +5970,7 @@ class CodexAdapter(AgentAdapter):
 # Antigravity is opt-in: only runtime-registered sessions are discoverable.
 AGY_MAX_BYTES = 32768
 AGY_FRAME_BYTES = 262144
+AGY_OWNER_CHECK_LIMIT = 3
 
 
 def agy_error(code: str) -> AdapterError:
@@ -5924,6 +5984,19 @@ def agy_uuid(value: str) -> str:
         return value
     except (ValueError, TypeError, AttributeError):
         raise agy_error('invalid_uuid')
+
+
+def agy_validate_request_id(args: argparse.Namespace) -> None:
+    if getattr(args, 'request_id', None) is None:
+        return
+    try:
+        agy_uuid(args.request_id)
+        if not getattr(args, 'antigravity_generation', None):
+            raise agy_error('request_id_requires_generation')
+        agy_uuid(args.antigravity_generation)
+    except AdapterError as exc:
+        exc.details.update(submitted=False, retryAllowed=False)
+        raise
 
 
 def agy_private(path: Path, directory: bool = False) -> None:
@@ -5957,9 +6030,13 @@ def agy_process(pid: int) -> dict:
         p = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'uid=', '-o', 'comm='],
                            capture_output=True, text=True, timeout=3)
         row = p.stdout.strip().split(None, 2)
-        born = _process_start_time(pid)
-        if len(row) != 3 or not born:
+        if not row and p.returncode in (0, 1) and not (p.stderr or '').strip():
             raise agy_error('owner_not_live')
+        if len(row) != 3 or p.returncode:
+            raise agy_error('owner_unverifiable')
+        born = _process_start_time(pid)
+        if not born:
+            raise agy_error('owner_unverifiable')
         return {'pid': pid, 'ppid': int(row[0]), 'uid': int(row[1]),
                 'comm': Path(row[2]).name, 'start': born}
     raise agy_error('unsupported_platform')
@@ -5978,12 +6055,22 @@ def agy_has_presence(pid: int, home: Path, thread: str) -> bool:
     executable = _lsof_executable()
     if not executable:
         raise agy_error('lsof_unavailable')
-    p = subprocess.run([executable, '-a', '-p', str(pid), '-Fn'],
+    p = subprocess.run([executable, '-nP', '-a', '-p', str(pid), '-Fn'],
                        capture_output=True, text=True, timeout=3)
     if p.returncode:
         raise agy_error('presence_unverifiable')
-    return any(line.startswith('n') and Path(line[1:]).resolve() == expected
-               for line in p.stdout.splitlines())
+    unreadable = False
+    for line in p.stdout.splitlines():
+        if not line.startswith('n/'):
+            continue
+        try:
+            if Path(line[1:]).resolve() == expected:
+                return True
+        except (OSError, RuntimeError):
+            unreadable = True
+    if unreadable:
+        raise agy_error('presence_unverifiable')
+    return False
 
 
 def agy_owner(home: Path, thread: str) -> dict:
@@ -5999,14 +6086,20 @@ def agy_owner(home: Path, thread: str) -> dict:
     raise agy_error('run_bridge_inside_target_tui')
 
 
-def agy_owner_live(info: dict) -> bool:
+def agy_owner_live(info: dict) -> bool | None:
+    """True authorizes a request. None means this probe could not verify ownership."""
     try:
         proc = agy_process(info['ownerPid'])
-        return (proc['uid'] == os.getuid() and proc['comm'] == 'agy'
-                and proc['start'] == info['ownerStart']
-                and agy_has_presence(proc['pid'], Path(info['antigravityHome']), info['id']))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, CcPeerError):
-        return False
+        if (proc['uid'] != os.getuid() or proc['comm'] != 'agy'
+                or proc['start'] != info['ownerStart']):
+            return False
+        return agy_has_presence(proc['pid'], Path(info['antigravityHome']), info['id'])
+    except AdapterError as exc:
+        return False if exc.details['reason'] == 'owner_not_live' else None
+    except (FileNotFoundError, ProcessLookupError):
+        return False if sys.platform.startswith('linux') else None
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
 
 
 def agy_read_frame(stream: socket.socket, timeout: float = 3) -> dict:
@@ -6071,7 +6164,7 @@ def agy_rpc(info: dict, request: dict) -> dict:
         return agy_read_frame(stream, 20)
 
 
-def agy_registrations(args: argparse.Namespace) -> list[dict]:
+def agy_registrations(args: argparse.Namespace, *, stop_key: str | None = None) -> list[dict]:
     if os.name != 'posix':
         return []
     root = agy_root()
@@ -6090,6 +6183,11 @@ def agy_registrations(args: argparse.Namespace) -> list[dict]:
             if info.get('schemaVersion') != 1 or (selected and info['antigravityHome'] != selected):
                 continue
             info['_key'] = path.stem
+            if stop_key is not None:
+                # Stopping the selected generation needs no live native owner.
+                if path.stem == stop_key and info['id'] == args.thread:
+                    rows.append(info)
+                continue
             if not agy_owner_live(info):
                 continue
             response = agy_rpc(info, {'op': 'status', 'generation': info['generation']})
@@ -6106,12 +6204,17 @@ class AgyBridge:
         self.info, self.api, self.limit = info, api, limit
         self.seen: dict[str, tuple[str, dict]] = {}
 
-    def handle(self, req: dict) -> dict:
+    def handle(self, req: dict, *, deadline: float | None = None) -> dict:
         import hashlib
         if req.get('generation') != self.info['generation']:
             raise agy_error('stale_generation')
-        if not agy_owner_live(self.info):
+        live = agy_owner_live(self.info)
+        if live is None:
+            raise agy_error('owner_unverifiable')
+        if not live:
             raise agy_error('owner_not_live')
+        if deadline is not None and time.monotonic() >= deadline:
+            raise agy_error('bridge_stopped')
         if req == {'op': 'status', 'generation': self.info['generation']}:
             return {'ready': True, 'generation': self.info['generation']}
         if set(req) != {'op', 'generation', 'target', 'requestId', 'text'} or req['op'] != 'send':
@@ -6160,13 +6263,22 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
     key = hashlib.sha256((str(home) + '\0' + thread).encode()).hexdigest()[:32]
     sockpath, registration = root / (key + '.sock'), root / (key + '.json')
     if args.action == 'stop':
-        # Take the lock: never delete another live bridge's files.
-        for info in agy_registrations(args):
-            if info['_key'] == key:
+        for info in agy_registrations(args, stop_key=key):
+            try:
                 response = agy_rpc(info, {'op': 'stop', 'generation': info['generation']})
-                print(json.dumps(response)); return 0
+            except (FileNotFoundError, ConnectionRefusedError):
+                raise agy_error('not_registered') from None
+            except OSError:
+                raise agy_error('stop_refused') from None
+            if response.get('stopped') is not True:
+                raise agy_error('stop_refused')
+            print(json.dumps(response))
+            return 0
         raise agy_error('not_registered')
-    owner = agy_owner(home, thread)
+    try:
+        owner = agy_owner(home, thread)
+    except subprocess.TimeoutExpired:
+        raise agy_error('owner_unverifiable') from None
     api = home / 'bin/agentapi'
     if not api.is_file() or not os.access(api, os.X_OK):
         raise agy_error('agentapi_unavailable')
@@ -6201,7 +6313,16 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
                 print(json.dumps({'ready': True, 'generation': info['generation'],
                                   'expiresInSeconds': args.ttl}), flush=True)
                 deadline = time.monotonic() + args.ttl
-                while not stopped and time.monotonic() < deadline and agy_owner_live(info):
+                unknown_checks = 0
+                while not stopped and time.monotonic() < deadline:
+                    live = agy_owner_live(info)
+                    if stopped or time.monotonic() >= deadline:
+                        break
+                    if live is False:
+                        raise agy_error('owner_not_live')
+                    unknown_checks = unknown_checks + 1 if live is None else 0
+                    if unknown_checks >= AGY_OWNER_CHECK_LIMIT:
+                        raise agy_error('owner_unverifiable')
                     try:
                         client, _ = server.accept()
                     except socket.timeout:
@@ -6215,14 +6336,22 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
                             if request == {'op': 'stop', 'generation': info['generation']}:
                                 stopped = True
                                 response = {'stopped': True}
+                            elif live is None:
+                                raise agy_error('owner_unverifiable')
+                            elif stopped or time.monotonic() >= deadline:
+                                raise agy_error('bridge_stopped')
                             else:
-                                response = bridge.handle(request)
+                                response = bridge.handle(request, deadline=deadline)
                             agy_write_frame(client, response)
                         except CcPeerError as exc:
                             with contextlib.suppress(OSError):
                                 agy_write_frame(client, {'ok': False, 'status': 'refused', 'submitted': False,
                                                         'consumptionConfirmed': False, 'error': str(exc),
                                                         **exc.details, 'retryAllowed': False})
+                            if exc.details.get('reason') == 'owner_not_live':
+                                raise
+                            if live and exc.details.get('reason') == 'owner_unverifiable':
+                                unknown_checks += 1
                         except (OSError, ValueError, TypeError):
                             pass
         finally:
@@ -6280,10 +6409,7 @@ class AntigravityAdapter(AgentAdapter):
 
     def validate_send(self, args: argparse.Namespace, text: str | None = None) -> None:
         super().validate_send(args, text)
-        if getattr(args, 'request_id', None):
-            agy_uuid(args.request_id)
-            if not getattr(args, 'antigravity_generation', None):
-                raise agy_error('request_id_requires_generation')
+        agy_validate_request_id(args)
         if text is not None and ('\0' in text or len(text.encode()) > AGY_MAX_BYTES):
             raise agy_error('invalid_message')
 
@@ -6498,6 +6624,10 @@ def render_listing(payload: dict, where: str, selected: str | None) -> str:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    if getattr(args, "paired", False):
+        optional_relay()
+        from session_peer_relay.paired_discovery import invoke
+        return invoke(args)
     source_limit = getattr(args, "codex_source_limit", None)
     if source_limit is not None:
         if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
@@ -10870,11 +11000,9 @@ def handoff_binding(args, text):
     generation = None
     session = None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "claude":
-        session = resolve_target(discover(include_unreachable=True), args.to)
-        generation = claude_generation(session)
         requested = getattr(args, "target_generation", None)
-        if requested is not None:
-            require_claude_generation(session, requested)
+        session = resolve_claude_send_target(args.to, requested)
+        generation = requested if requested is not None else claude_generation(session)
     target = str(session["pid"]) if session else args.to
     home = str(codex_home(args)) if adapter.name == "codex" else None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "codex":
@@ -11027,7 +11155,13 @@ def cmd_handoff_send(args):
     total = getattr(args, "_handoff_fixed_total", None)
     total = handoff_now() + args.wait_timeout if total is None else total
     cutoff = total - 5
+    expected_generation = send_generation(args)
     address = parse_reply_address(args.to)
+    if expected_generation is not None:
+        target = address["target"] if address else args.to
+        if AGENTS.for_target(target).name != "claude":
+            raise generation_refused("unsupported_target_generation",
+                                     "This native transport cannot atomically bind an inbox incarnation; nothing sent")
     if args.host or address is not None and address["transport"] == "ssh":
         return cmd_handoff_remote_send(args, cutoff, total)
     if args.dry_run and (args.request_ack or args.observe_delivery or args.wait_for):
@@ -12315,15 +12449,39 @@ def cmd_handoff_remote_native(args):
     return code
 
 
+def check_send_request_id(args: argparse.Namespace) -> None:
+    """Only routes with an explicit request-ID contract can consume this option."""
+    request_id = getattr(args, "request_id", None)
+    if request_id is None:
+        return
+    if not handoff_requested(args) and getattr(args, "_handoff_native_context", None) is None:
+        if getattr(args, "device", None):
+            # The device protocol requires a canonical UUID. An empty string
+            # would otherwise be replaced by a fresh ID during dispatch.
+            try:
+                if isinstance(request_id, str) and str(uuid.UUID(request_id)) == request_id:
+                    return
+            except ValueError:
+                pass
+            raise CcPeerError("--request-id requires a canonical UUID. Nothing was sent.",
+                              {"reason": "invalid_request_id", "submitted": False, "retryAllowed": False})
+        address = parse_reply_address(args.to)
+        agent = address["agent"] if address else AGENTS.for_target(args.to).name
+        if agent == "antigravity":
+            agy_validate_request_id(args)
+            return
+    raise CcPeerError("--request-id requires a paired device or a generation-pinned "
+                      "Antigravity bridge. Nothing was sent.",
+                      {"reason": "unsupported_request_id", "submitted": False, "retryAllowed": False})
+
+
 def cmd_send(args: argparse.Namespace) -> int:
+    check_send_request_id(args)
     if getattr(args, "_handoff_native_context", None) is not None:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
         return cmd_handoff_send(args)
-    expected_generation = getattr(args, "target_generation", None)
-    validate_target_generation(expected_generation)
-    if getattr(args, "device", None) and expected_generation is not None:
-        raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
+    expected_generation = send_generation(args)
     if getattr(args, "device", None):
         return optional_relay().invoke_core(args)
     resolved_address = apply_reply_target(args)
@@ -13111,6 +13269,14 @@ class MessageArgumentParser(argparse.ArgumentParser):
         return super()._get_values(action, arg_strings)
 
 
+class DeviceStateAction(argparse.Action):
+    """Remember duplicate state selection for the opt-in aggregate only."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            namespace._multiple_device_states = True
+        setattr(namespace, self.dest, values)
+
+
 class HumanArgumentParser(MessageArgumentParser):
     def parse_known_args(self, args=None, namespace=None):
         values = list(sys.argv[1:] if args is None else args)
@@ -13205,6 +13371,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(listing)
     listing.add_argument("--agent", choices=AGENTS.names(), default=None,
                          help="filter by agent (default: all registered adapters)")
+    listing.add_argument("--paired", action="store_true",
+                         help="list only permitted sessions on paired devices in one explicit --device-state")
     listing.add_argument("--preset", action=PresetSingleUseAction, metavar="NAME", help="use one saved local or SSH route, not a saved receiver")
     home_help = ("select one Codex home on the destination (default: CODEX_HOME or ~/.codex); "
                  "set explicitly for Orca/multiple homes")
@@ -13372,7 +13540,7 @@ def build_parser() -> argparse.ArgumentParser:
     for sub in (listing, sending, doctor):
         sub.add_argument('--antigravity-home', help='filter registered Antigravity home on the destination')
     sending.add_argument('--antigravity-generation', help='require this registered bridge generation')
-    sending.add_argument('--request-id', help='attempt UUID for paired-device journaling or generation-pinned Antigravity deduplication')
+    sending.add_argument('--request-id', help='attempt UUID for paired devices or generation-pinned Antigravity only')
     bridge = subparsers.add_parser('antigravity-bridge', help='opt-in bridge; start inside the target agy TUI tool environment')
     bridge.add_argument('action', choices=('serve', 'stop'))
     bridge.add_argument('--thread', required=True, help='exact existing Antigravity conversation UUID')
@@ -13383,7 +13551,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for sub in (listing, sending):
         sub.add_argument('--device', help='paired receiver fingerprint; exclusive with --host')
-        sub.add_argument('--device-state', help='local device state directory')
+        sub.add_argument('--device-state', action=DeviceStateAction, help='local device state directory')
         sub.add_argument('--device-route', choices=('auto', 'direct', 'relay'), default='auto')
         sub.add_argument('--relay-admission-file', help='private client admission credential file')
         sub.add_argument('--relay-login', action='store_true', help='use an explicitly saved device login for relay admission')
@@ -13522,6 +13690,20 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
+    if getattr(args, "paired", False):
+        if "--paired" not in raw_argv:
+            parser.error("spell out --paired to query paired devices")
+        if not args.device_state or getattr(args, "_multiple_device_states", False):
+            parser.error("--paired requires exactly one explicit --device-state")
+        if args.relay_admission_file is not None and (not args.relay_admission_file or args.device_route == "direct"):
+            parser.error("--paired requires a nonempty admission path and a relay-capable route")
+        if preset_explicit_options(parser) & {
+                "--device", "--host", "--preset", "--all", "--codex-home", "--codex-bin",
+                "--codex-source-limit", "--antigravity-home", "--with-target-generation",
+                "--ssh-opt", "--ssh-config", "--trust-ssh-config", "--ssh-identity",
+                "--require-ssh-host-key", "--relay-login"}:
+            parser.error("--paired conflicts with local, SSH, single-device and login options")
+        args.no_update_notice = True
     if getattr(args, "preset", None) is not None:
         args._preset_explicit_options = sorted(preset_explicit_options(parser))
     output_format = getattr(args, "output_format", None)
