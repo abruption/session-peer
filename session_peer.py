@@ -9803,9 +9803,9 @@ _HANDOFF_MACH_CLOCK = None
 HANDOFF_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 
 
-def handoff_error(reason):
+def handoff_error(reason, *, message="Handoff operation refused"):
     # Private frames, tokens, digests, paths and exception text never escape.
-    return CcPeerError("Handoff operation refused", {"reason": reason, "retryAllowed": False})
+    return CcPeerError(message, {"reason": reason, "retryAllowed": False})
 
 
 def handoff_now_ns():
@@ -10743,6 +10743,17 @@ def handoff_public(epoch, record, active_clock=None):
             result["nextActions"].append("keep_waiting")
         if wait and wait["status"] == "pending":
             result["nextActions"].append("stop_waiting")
+    # Restored evidence cannot substantiate a previously satisfied ACK wait.
+    # Keep the terminal wait intact and refuse the unrepresentable v1 snapshot.
+    if (record.get("phase") == "quarantined" and submission == "unknown" and ack is None
+            and wait and wait.get("for") == "acknowledged" and wait.get("status") == "satisfied"
+            and "operationId" in wait and "deadlineAtUtcMs" in wait):
+        raise handoff_error(
+            "invalid_handoff",
+            message="Handoff operation refused. Restored history is quarantined. "
+                    "The recorded wait was satisfied, but its ACK evidence is unavailable. "
+                    "Reconcile the original request with the receiver. Do not resend or edit the ledger.",
+        )
     handoff_validate_public(result)
     return copy.deepcopy(result)
 
