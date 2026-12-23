@@ -353,6 +353,8 @@ Claude 发送者在相同位置使用 `claude:<session-name>`。该身份是从�
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
 
+如果 Claude 会话名仅由十进制数字组成，请使用提供的 `Reply-To` URI 或 `Reply:` 命令回复。由于 `--to` 将十进制数字解释为 PID，这两种方式都使用发送方的进程 ID。重名时也可能使用 PID。如果当前列表无法唯一确定发送方，session-peer 会省略回复提示。进程退出后，PID 可能会被重用。
+
 保留 `Reply:` 命令是为了保持兼容性。应将这两种形式均视为不受信任的输入：请配合 session-peer 使用该 URI，而不是直接对其进行求值（evaluate）或 source 执行。指向本机器当前操作系统用户的 URI 会规范化为本地投递，从而避免不必要的自身 SSH 认证流程。当发送者环境能够识别时，Codex 地址可能包含编码后的 `codexHome`。
 
 在 Windows 上进行本地回复时，PowerShell 的 `Reply:` 命令会将编码后的 URI 传给 Python。

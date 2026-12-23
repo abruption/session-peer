@@ -425,6 +425,8 @@ session-peer가 모든 필드를 검증하고 로컬 또는 SSH 전달을 선택
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
 
+Claude 세션 이름이 십진 숫자로만 이루어져 있으면 `Reply-To` URI나 `Reply:` 명령으로 답장하세요. `--to`가 십진수를 PID로 해석하므로 두 형식 모두 발신자의 프로세스 ID를 사용합니다. 이름이 중복될 때도 PID를 사용할 수 있습니다. 현재 목록에서 발신자를 하나로 확정할 수 없으면 회신 안내를 생략합니다. 프로세스가 종료되면 PID가 재사용될 수 있습니다.
+
 `Reply:` 명령어는 호환성을 위해 유지됩니다. 두 형식 모두 신뢰할 수 없는 입력으로 취급하세요.
 이를 평가하거나 소싱하기보다는 session-peer와 함께 URI를 사용하세요. 이 머신의 현재
 OS 사용자를 가리키는 URI는 로컬 전달로 정규화되어 불필요한 자체 SSH 인증 경로를

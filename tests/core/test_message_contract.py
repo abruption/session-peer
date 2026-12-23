@@ -260,6 +260,90 @@ class Envelope(unittest.TestCase):
 
 
 class OwnSession(unittest.TestCase):
+    def sender(self, rows, *, pipe=None):
+        environment = {"CLAUDE_CODE_MESSAGING_SOCKET": pipe or "/tmp/1032.sock",
+                       "CODEX_THREAD_ID": "01900000-0000-7000-8000-000000000001"}
+        with mock.patch.dict(os.environ, environment, clear=True), \
+             mock.patch.object(session_peer, "IS_WINDOWS", bool(pipe)), \
+             mock.patch.object(session_peer, "discover", return_value=rows) as discover:
+            sender = session_peer.sender_agent()
+        discover.assert_called_once_with(include_unreachable=True)
+        self.assertEqual(sender["agent"], "claude")
+        return {**sender, "host": "sender.example"}
+
+    def test_numeric_name_replies_resolve_to_sender_even_with_pid_collision(self):
+        other = TargetResolution.session(4521, "other")
+        for name in ("4521", "004521", "４５２１", "0", "1", "12345678901"):
+            owner = TargetResolution.session(1032, name)
+            for rows in ([owner], [other, owner]):
+                with self.subTest(name=name, collision=len(rows) > 1):
+                    identity = self.sender(rows)
+                    self.assertEqual(identity["id"], name)
+                    self.assertEqual(identity["target"], "1032")
+                    for local in (True, False):
+                        route = session_peer.reply_route(identity, local)
+                        self.assertEqual(route["status"], "verified" if local else "unverified")
+                        address = session_peer.parse_reply_address(route["uri"])
+                        self.assertIs(session_peer.resolve_target(rows, address["target"]), owner)
+                        with mock.patch.object(session_peer, "IS_WINDOWS", False):
+                            line = session_peer._reply_from_identity(identity, local)
+                        self.assertIn("--to 1032 --no-reply-to", line)
+        self.assertIs(session_peer.resolve_target([other, owner], "4521"), other)
+
+    def test_replies_use_a_name_only_if_it_selects_the_owner(self):
+        for name, expected in (("team:api", "team:api"), ("²", "²"), ("api", "1032"),
+                               ("codex:worker", "1032"), ("4521\nother", "1032"), (None, "1032"),
+                               ("a" * (session_peer.MAX_REPLY_ADDRESS_CHARS + 1), "1032")):
+            rows = [TargetResolution.session(1032, name), TargetResolution.session(5234, "API")]
+            with self.subTest(name=name):
+                self.assertEqual(self.sender(rows)["target"], expected)
+
+    def test_unresolved_owner_keeps_claude_identity_without_reply_hints(self):
+        owner = TargetResolution.session(1032, "4521")
+        stale = {**TargetResolution.session(1032, "old", False), "alive": False}
+        for rows in ([stale, owner], [owner, stale]):
+            self.assertEqual(self.sender(rows)["target"], "1032")
+        incomplete = session_peer.ClaudeSessions()
+        incomplete.append(owner)
+        incomplete.errors.append("session_record_unavailable")
+        for rows in ([stale], [owner, owner.copy()], incomplete):
+            with self.subTest(rows=rows):
+                sender = self.sender(rows)
+                self.assertIsNone(session_peer.reply_route(sender, local=True))
+                self.assertIsNone(session_peer.reply_route(sender, local=False))
+                text = session_peer.wrap_message("hi", None, True, True, True, sender)
+                self.assertIn("From: claude:", text)
+                self.assertNotIn("Reply", text)
+
+    def test_windows_numeric_sender_uses_the_pipe_owners_pid(self):
+        pipe = r"\\.\pipe\LOCAL\cc-msg-4521.sock"
+        owner = {**TargetResolution.session(1032, "4521"), "socket": pipe}
+        identity = self.sender([owner, TargetResolution.session(4521, "other")], pipe=pipe.upper())
+        with mock.patch.object(session_peer, "IS_WINDOWS", True):
+            address = session_peer.reply_address(identity, local=True)
+            self.assertIn(address, session_peer._reply_from_identity(identity, local=True))
+            self.assertEqual(session_peer.parse_reply_address(address)["target"], "1032")
+
+    def test_numeric_sender_cli_agrees_with_body_and_dry_run_reply(self):
+        owner = TargetResolution.session(1032, "4521")
+        rows = [owner, TargetResolution.session(4521, "other")]
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/1032.sock"}, clear=True), \
+             mock.patch.object(session_peer, "discover", return_value=rows), \
+             mock.patch.object(session_peer, "detect_reply_host", return_value=None), \
+             mock.patch.object(session_peer, "post_to_socket") as post, \
+             contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = session_peer.main(["send", "--to", "other", "--json", "--no-update-notice", "hi"])
+            self.assertEqual(code, 0, stdout.getvalue())
+            address = json.loads(stdout.getvalue())["replyRoute"]["uri"]
+            self.assertIn("Reply-To: " + address, post.call_args.args[1])
+            stdout.seek(0)
+            stdout.truncate()
+            code = session_peer.main(["send", "--to", address, "--json", "--dry-run", "--no-from",
+                                      "--no-reply-to", "--no-update-notice", "thanks"])
+            self.assertEqual(code, 0, stdout.getvalue())
+            self.assertEqual(json.loads(stdout.getvalue())["target"]["pid"], 1032)
+            post.assert_called_once()
+
     def test_reads_pid_from_the_exported_socket_path(self):
         rows = [{"pid": 4011, "name": "worker", "reachable": True}]
         with mock.patch.dict(os.environ,
