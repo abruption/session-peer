@@ -5911,6 +5911,7 @@ class CodexAdapter(AgentAdapter):
 # Antigravity is opt-in: only runtime-registered sessions are discoverable.
 AGY_MAX_BYTES = 32768
 AGY_FRAME_BYTES = 262144
+AGY_OWNER_CHECK_LIMIT = 3
 
 
 def agy_error(code: str) -> AdapterError:
@@ -5957,9 +5958,13 @@ def agy_process(pid: int) -> dict:
         p = subprocess.run(['ps', '-p', str(pid), '-o', 'ppid=', '-o', 'uid=', '-o', 'comm='],
                            capture_output=True, text=True, timeout=3)
         row = p.stdout.strip().split(None, 2)
-        born = _process_start_time(pid)
-        if len(row) != 3 or not born:
+        if not row and p.returncode in (0, 1) and not (p.stderr or '').strip():
             raise agy_error('owner_not_live')
+        if len(row) != 3 or p.returncode:
+            raise agy_error('owner_unverifiable')
+        born = _process_start_time(pid)
+        if not born:
+            raise agy_error('owner_unverifiable')
         return {'pid': pid, 'ppid': int(row[0]), 'uid': int(row[1]),
                 'comm': Path(row[2]).name, 'start': born}
     raise agy_error('unsupported_platform')
@@ -5978,12 +5983,22 @@ def agy_has_presence(pid: int, home: Path, thread: str) -> bool:
     executable = _lsof_executable()
     if not executable:
         raise agy_error('lsof_unavailable')
-    p = subprocess.run([executable, '-a', '-p', str(pid), '-Fn'],
+    p = subprocess.run([executable, '-nP', '-a', '-p', str(pid), '-Fn'],
                        capture_output=True, text=True, timeout=3)
     if p.returncode:
         raise agy_error('presence_unverifiable')
-    return any(line.startswith('n') and Path(line[1:]).resolve() == expected
-               for line in p.stdout.splitlines())
+    unreadable = False
+    for line in p.stdout.splitlines():
+        if not line.startswith('n/'):
+            continue
+        try:
+            if Path(line[1:]).resolve() == expected:
+                return True
+        except (OSError, RuntimeError):
+            unreadable = True
+    if unreadable:
+        raise agy_error('presence_unverifiable')
+    return False
 
 
 def agy_owner(home: Path, thread: str) -> dict:
@@ -5999,14 +6014,20 @@ def agy_owner(home: Path, thread: str) -> dict:
     raise agy_error('run_bridge_inside_target_tui')
 
 
-def agy_owner_live(info: dict) -> bool:
+def agy_owner_live(info: dict) -> bool | None:
+    """True authorizes a request. None means this probe could not verify ownership."""
     try:
         proc = agy_process(info['ownerPid'])
-        return (proc['uid'] == os.getuid() and proc['comm'] == 'agy'
-                and proc['start'] == info['ownerStart']
-                and agy_has_presence(proc['pid'], Path(info['antigravityHome']), info['id']))
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, CcPeerError):
-        return False
+        if (proc['uid'] != os.getuid() or proc['comm'] != 'agy'
+                or proc['start'] != info['ownerStart']):
+            return False
+        return agy_has_presence(proc['pid'], Path(info['antigravityHome']), info['id'])
+    except AdapterError as exc:
+        return False if exc.details['reason'] == 'owner_not_live' else None
+    except (FileNotFoundError, ProcessLookupError):
+        return False if sys.platform.startswith('linux') else None
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
 
 
 def agy_read_frame(stream: socket.socket, timeout: float = 3) -> dict:
@@ -6071,7 +6092,7 @@ def agy_rpc(info: dict, request: dict) -> dict:
         return agy_read_frame(stream, 20)
 
 
-def agy_registrations(args: argparse.Namespace) -> list[dict]:
+def agy_registrations(args: argparse.Namespace, *, stop_key: str | None = None) -> list[dict]:
     if os.name != 'posix':
         return []
     root = agy_root()
@@ -6090,6 +6111,11 @@ def agy_registrations(args: argparse.Namespace) -> list[dict]:
             if info.get('schemaVersion') != 1 or (selected and info['antigravityHome'] != selected):
                 continue
             info['_key'] = path.stem
+            if stop_key is not None:
+                # Stopping the selected generation needs no live native owner.
+                if path.stem == stop_key and info['id'] == args.thread:
+                    rows.append(info)
+                continue
             if not agy_owner_live(info):
                 continue
             response = agy_rpc(info, {'op': 'status', 'generation': info['generation']})
@@ -6106,12 +6132,17 @@ class AgyBridge:
         self.info, self.api, self.limit = info, api, limit
         self.seen: dict[str, tuple[str, dict]] = {}
 
-    def handle(self, req: dict) -> dict:
+    def handle(self, req: dict, *, deadline: float | None = None) -> dict:
         import hashlib
         if req.get('generation') != self.info['generation']:
             raise agy_error('stale_generation')
-        if not agy_owner_live(self.info):
+        live = agy_owner_live(self.info)
+        if live is None:
+            raise agy_error('owner_unverifiable')
+        if not live:
             raise agy_error('owner_not_live')
+        if deadline is not None and time.monotonic() >= deadline:
+            raise agy_error('bridge_stopped')
         if req == {'op': 'status', 'generation': self.info['generation']}:
             return {'ready': True, 'generation': self.info['generation']}
         if set(req) != {'op', 'generation', 'target', 'requestId', 'text'} or req['op'] != 'send':
@@ -6160,13 +6191,22 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
     key = hashlib.sha256((str(home) + '\0' + thread).encode()).hexdigest()[:32]
     sockpath, registration = root / (key + '.sock'), root / (key + '.json')
     if args.action == 'stop':
-        # Take the lock: never delete another live bridge's files.
-        for info in agy_registrations(args):
-            if info['_key'] == key:
+        for info in agy_registrations(args, stop_key=key):
+            try:
                 response = agy_rpc(info, {'op': 'stop', 'generation': info['generation']})
-                print(json.dumps(response)); return 0
+            except (FileNotFoundError, ConnectionRefusedError):
+                raise agy_error('not_registered') from None
+            except OSError:
+                raise agy_error('stop_refused') from None
+            if response.get('stopped') is not True:
+                raise agy_error('stop_refused')
+            print(json.dumps(response))
+            return 0
         raise agy_error('not_registered')
-    owner = agy_owner(home, thread)
+    try:
+        owner = agy_owner(home, thread)
+    except subprocess.TimeoutExpired:
+        raise agy_error('owner_unverifiable') from None
     api = home / 'bin/agentapi'
     if not api.is_file() or not os.access(api, os.X_OK):
         raise agy_error('agentapi_unavailable')
@@ -6201,7 +6241,16 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
                 print(json.dumps({'ready': True, 'generation': info['generation'],
                                   'expiresInSeconds': args.ttl}), flush=True)
                 deadline = time.monotonic() + args.ttl
-                while not stopped and time.monotonic() < deadline and agy_owner_live(info):
+                unknown_checks = 0
+                while not stopped and time.monotonic() < deadline:
+                    live = agy_owner_live(info)
+                    if stopped or time.monotonic() >= deadline:
+                        break
+                    if live is False:
+                        raise agy_error('owner_not_live')
+                    unknown_checks = unknown_checks + 1 if live is None else 0
+                    if unknown_checks >= AGY_OWNER_CHECK_LIMIT:
+                        raise agy_error('owner_unverifiable')
                     try:
                         client, _ = server.accept()
                     except socket.timeout:
@@ -6215,14 +6264,22 @@ def cmd_agy_bridge(args: argparse.Namespace) -> int:
                             if request == {'op': 'stop', 'generation': info['generation']}:
                                 stopped = True
                                 response = {'stopped': True}
+                            elif live is None:
+                                raise agy_error('owner_unverifiable')
+                            elif stopped or time.monotonic() >= deadline:
+                                raise agy_error('bridge_stopped')
                             else:
-                                response = bridge.handle(request)
+                                response = bridge.handle(request, deadline=deadline)
                             agy_write_frame(client, response)
                         except CcPeerError as exc:
                             with contextlib.suppress(OSError):
                                 agy_write_frame(client, {'ok': False, 'status': 'refused', 'submitted': False,
                                                         'consumptionConfirmed': False, 'error': str(exc),
                                                         **exc.details, 'retryAllowed': False})
+                            if exc.details.get('reason') == 'owner_not_live':
+                                raise
+                            if live and exc.details.get('reason') == 'owner_unverifiable':
+                                unknown_checks += 1
                         except (OSError, ValueError, TypeError):
                             pass
         finally:
