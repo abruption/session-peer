@@ -107,6 +107,8 @@ machine failure cannot run cleanup; next serve holds an exclusive lock before
 removing stale files and uses a new generation. Small lock files intentionally
 remain to prevent split-lock races. Do not unlink a live lock file.
 
+On macOS the bridge checks the owner's presence lock with numeric `lsof -nP` output. While the owner cannot be verified, the bridge refuses readiness and new deliveries. A successful check clears the consecutive failure count. Three consecutive inconclusive checks end `serve` with `owner_unverifiable`. Confirmed owner loss ends it with `owner_not_live`. Both cases report the reason on stderr and a nonzero exit code. A normal stop or TTL expiry exits successfully.
+
 After TUI restart, explicitly register again from that TUI. Discovery checks the
 owner again, so a stale path or reused PID alone is insufficient. Permission or
 inspection failures cannot make a session sendable. `doctor` reports Antigravity

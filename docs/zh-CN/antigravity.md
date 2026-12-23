@@ -89,6 +89,8 @@ session-peer antigravity-bridge stop --thread FULL-CONVERSATION-UUID
 
 在接收机器/账户上使用相同的主目录选项（如果进行了自定义）运行。
 停止、TTL、属主终止、SIGINT/SIGTERM/SIGHUP 会移除套接字和注册。
+
+在 macOS 上，桥接进程使用 `lsof -nP` 检查所属进程的锁文件。无法确认所有权时会拒绝就绪检查和新的投递请求。确认成功后会重置连续失败次数。连续三次无法确认时，`serve` 会向标准错误输出 `owner_unverifiable`，确认失去所有权时则输出 `owner_not_live`，两种情况下都以非零状态退出。正常停止或 TTL 到期时会成功退出。
 活跃的原生请求可能会将其清理推迟 15 秒截止期限。SIGKILL 或机器故障
 无法运行清理；下一次启动服务在移除陈旧文件前会持有排他锁，并使用新的代际。
 小锁文件会特意保留以防止拆分锁竞争。请勿解除活跃锁文件的链接。

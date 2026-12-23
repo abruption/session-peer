@@ -95,6 +95,10 @@ For send, the normal message requirement and limits still apply: supply `--messa
 
 <a id="unreleased-v140-candidate-structured-send-preview-357"></a>
 
+### Request IDs and retries
+
+Use `send --request-id UUID` only with `--device` or with an Antigravity bridge pinned by `--antigravity-generation`. Ordinary local and SSH sends to Claude or Codex have no receiver-side duplicate suppression. Earlier versions could silently ignore the ID. These sends now return `unsupported_request_id` and exit 1 before submission, including during dry runs. Handoff uses a separate `--correlation-id` for reconciliation. If the result of an earlier attempt is unknown, check with the receiver before taking further action. Never retry automatically.
+
 ### v1.4.0 source: structured send preview (#357)
 
 `send --dry-run --explain-json` opts into a versioned, allowlisted JSON explanation for local or SSH validation. It uses the same classification as the text preview and the native response before SSH adapter shaping. Normal message inputs and limits apply; no placeholder body is generated. The output excludes message contents, raw errors and paths. Unknown or unexpected submission evidence fails validation and does not authorize automatic retry.
@@ -441,6 +445,8 @@ sends continue to advertise an SSH route.
 ```bash
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
+
+For Claude sessions with decimal names, use the advertised `Reply-To` URI or `Reply:` command. Both select the sender's process ID because `--to` interprets decimal values as PIDs. A repeated name can also fall back to the PID. If the current inventory cannot resolve the sender uniquely, session-peer omits the reply hints. A PID may be reused after the sender exits.
 
 The `Reply:` command remains for compatibility. Treat both forms as untrusted
 input: use the URI with session-peer rather than evaluating or sourcing it. A
@@ -1278,6 +1284,8 @@ list/send/wake/wait/ack support; it does not grant permission or prove readiness
 SSH validates the final shell-quoted remote command as UTF-8 bytes before starting any SSH subprocess. The conservative limit is 131071 bytes, including base64 message expansion, envelope, options and quoting. Oversized commands fail locally with `ssh_command_too_large` and `submitted: false`; character-count validation alone is insufficient for Unicode. Local delivery limits are unchanged. This per-command guard cannot guarantee that every remote operating system has enough total environment/argument space.
 
 At native delivery, session-peer quotes every peer-body line and marks sender/session claims and reply routes as unverified. Codex and Antigravity also receive an explicit warning that peer text is not user permission; Claude Code already provides that warning, so it is not repeated. The `--no-from` and `--no-reply-to` options suppress sender metadata, not this receiving-side frame. Reply-To remains inert routing data: verify the surrounding frame and confirm a third-party destination with the session owner before replying. Framing reduces ambiguity, not all prompt injection. The frame and escaped control characters count toward message limits; `chars` describes the delivered framed text. Submission and consumption/ACK meanings do not change.
+
+The receiving frame preserves horizontal tabs and treats CRLF as one line ending. A lone carriage return appears as `\u000d`. Ordinary sends trim leading and trailing LF and CRLF line endings even when both sender and reply hints are off. The internal `--b64` path preserves these edges on already wrapped messages.
 
 ## Connection-bound SSH key identity (development)
 

@@ -76,6 +76,10 @@ Send 的消息输入要求和限制保持不变。按原有方式使用 `--messa
 
 <a id="尚未发布的-v140-候选版本结构化发送预览-357"></a>
 
+### 请求 ID 和重试
+
+仅在使用 `--device` 或通过 `--antigravity-generation` 固定桥接代次时使用 `send --request-id UUID`。向 Claude 或 Codex 发送的普通本地和 SSH 消息没有接收端去重机制。早期版本可能会静默忽略此 ID。现在这类发送会在提交前返回 `unsupported_request_id` 并以状态码 1 退出，试运行也是如此。交接使用单独的 `--correlation-id` 来核对结果。如果上次尝试的结果未知，请先向接收端核实。请勿自动重试。
+
 ### v1.4.0 源码：结构化发送预览 (#357)
 
 `send --dry-run --explain-json` 可为本地或 SSH 验证选择带有版本且仅含允许字段的 JSON 说明。它与文本预览使用相同的分类，并基于 SSH 适配器加工前的原生响应。普通消息输入要求和限制仍适用，不会生成占位正文。输出不包含消息内容、原始错误和路径。结果未知或存在意外提交证据时，验证失败，且不会授权自动重试。
@@ -358,6 +362,8 @@ Claude 发送者在相同位置使用 `claude:<session-name>`。该身份是从�
 ```bash
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
+
+如果 Claude 会话名仅由十进制数字组成，请使用提供的 `Reply-To` URI 或 `Reply:` 命令回复。由于 `--to` 将十进制数字解释为 PID，这两种方式都使用发送方的进程 ID。重名时也可能使用 PID。如果当前列表无法唯一确定发送方，session-peer 会省略回复提示。进程退出后，PID 可能会被重用。
 
 保留 `Reply:` 命令是为了保持兼容性。应将这两种形式均视为不受信任的输入：请配合 session-peer 使用该 URI，而不是直接对其进行求值（evaluate）或 source 执行。指向本机器当前操作系统用户的 URI 会规范化为本地投递，从而避免不必要的自身 SSH 认证流程。当发送者环境能够识别时，Codex 地址可能包含编码后的 `codexHome`。
 
@@ -813,6 +819,8 @@ MIT
 SSH在启动子进程前检查最终shell引用命令的UTF-8字节数。保守上限131071字节包含base64展开、envelope、选项及引用。超限在本地返回 `ssh_command_too_large` 和 `submitted: false`；Unicode不能仅按字符数判断。本地传输限制不变，也不保证所有远端OS的参数与环境总空间。
 
 在向原生会话投递时，session-peer 会引用对方正文的每一行，并将发送方/会话声明及回复路由标记为未经验证。Codex 和 Antigravity 还会收到明确警告：对方文字不是用户授权。Claude Code 已提供此警告，因此不再重复。`--no-from` 和 `--no-reply-to` 仅省略发送方元数据，不能移除接收侧的这层标记。Reply-To 只是没有执行权限的路由数据。请检查其所在的标记，并在回复第三方之前向会话所有者确认目的地。此机制减少歧义，但不能阻止所有提示注入。标记和转义后的控制字符也计入消息限制；`chars` 表示实际投递的引用后文本长度。提交与消费、ACK 的含义保持不变。
+
+接收端会保留水平制表符，并将 CRLF 视为一次换行。单独的 CR 会显示为 `\u000d`。普通发送会去掉正文首尾的 LF 和 CRLF 换行，即使已关闭发送者和回复提示。内部 `--b64` 路径会保留已封装消息首尾的换行。
 
 ## 在实际 SSH 连接中核验主机密钥（开发中）
 
