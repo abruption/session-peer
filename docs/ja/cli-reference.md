@@ -115,6 +115,12 @@ Send の通常のメッセージ入力要件と上限は変わりません。従
 [ペアリング済みデバイスのセットアップおよび運用ガイド](paired-devices.md)に従ってください。
 ベータ版では NAT トラバーサルやホスト型のパブリックサービスは提供されません。
 
+`list --paired` は指定した既存の非公開状態ディレクトリに登録されている複数のペアリング済み受信機に接続します。ローカルセッションは除外します。1 台だけを照会するには `list --device` を使います。通常の `list` と `--all` の対象範囲は従来どおりです。
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
+
 Direct を使うには、受信側のプライベート TCP ポートに到達できる必要があります。Abruption のホスト型 Relay は 2026-11-27 に提供を終了しました。Relay は引き続き自分で運用できます。[終了のお知らせ](https://github.com/abruption/session-peer/issues/413)
 
 Antigravity には、既存の TUI 内で明示的に起動されたブリッジが必要です。

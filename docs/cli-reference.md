@@ -117,6 +117,12 @@ operations. The blind relay cannot decrypt application messages. Follow the
 [paired-device setup and operations guide](paired-devices.md) before exposing
 an endpoint. The beta does not provide NAT traversal or a hosted public service.
 
+Run `list --paired` to query only paired receivers in one existing private state directory. This explicitly contacts multiple devices. Local sessions are excluded. Use `list --device` for one receiver. Plain `list` and `--all` keep their existing scope.
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
+
 Direct requires a reachable private TCP port. Abruption retired its hosted Relay on 2026-11-27. The optional self-hosted Relay remains available. [Retirement notice](https://github.com/abruption/session-peer/issues/413)
 
 Antigravity requires an explicitly started bridge inside the existing TUI; see

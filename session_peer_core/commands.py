@@ -1,4 +1,8 @@
 def cmd_list(args: argparse.Namespace) -> int:
+    if getattr(args, "paired", False):
+        optional_relay()
+        from session_peer_relay.paired_discovery import invoke
+        return invoke(args)
     source_limit = getattr(args, "codex_source_limit", None)
     if source_limit is not None:
         if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
