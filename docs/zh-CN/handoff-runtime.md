@@ -78,7 +78,7 @@ Python Claude 原本省略的字段保持省略，不填充 false/null。等待�
 
 ## 存储方式和剩余条件
 
-2026-10-09 时钟调查：[CPython 3.9.25 的 Darwin 实现](https://github.com/python/cpython/blob/0bbaf5de9744ae1acea3e2c9ad2257d1cc68e847/Python/pytime.c#L823) 会减去各进程独有的起始 tick。运行时实现让 Darwin 发送端、记录和收集器共用经过类型验证的 mach_absolute_time/mach_timebase_info 纳秒，其他平台使用原生单调时钟。收件箱处理器仅收到转换到自身时钟域的剩余时间，不收到持久化的跨进程时间戳。缺失或无效的时钟证明会拒绝，早期候选记录使用不同的时钟提供者连续性命名空间，不会被静默重新解释。测试比较真实父子进程样本；macOS Python 3.9 也由 CI 单独验证，不能从此 Mac 上的 Python 3.14 运行推断其通过。
+2026-10-09 时钟调查：[CPython 3.9.25 的 Darwin 实现](https://github.com/python/cpython/blob/0bbaf5de9744ae1acea3e2c9ad2257d1cc68e847/Python/pytime.c#L823) 会减去各进程独有的起始 tick。运行时实现让 Darwin 发送端、记录和收集器共用经过类型验证的 mach_absolute_time/mach_timebase_info 纳秒，其他平台使用原生单调时钟。收件箱处理器仅收到转换到自身时钟域的剩余时间，不收到持久化的跨进程时间戳。缺失或无效的时钟证明会拒绝，早期候选记录使用不同的时钟提供者连续性命名空间，不会被静默重新解释。测试比较真实父子进程样本；当时，macOS Python 3.9 由独立的 CI 任务验证。Python 3.14 的结果不能用于推断 Python 3.9 是否通过。
 
 POSIX 私有目录为 ~/.local/share/session-peer/handoff。经原子保存和 fsync 的快照，以及稳定的排他锁，会在效果发生前为首次原生尝试建立持久提交屏障。之后即使崩溃发生在真正写入前，也保留 unknown。预先保留未来接收确认回执、等待和原生结果空间；10,000 条及 32 MiB 限额包括墓碑和预留空间，不会因容量不足而驱逐提交屏障记录。每条意图最多有 64 次独立等待。
 
