@@ -3156,15 +3156,26 @@ def peer_delivery_message(text: str, agent: str, peer_fingerprint: str | None = 
     lines.append("BEGIN QUOTED PEER BODY (every body line starts with | )")
     # Neutralize alternate line separators, terminal controls and bidi format
     # characters; a body cannot create an unquoted envelope field or delimiter.
-    for line in text.split("\n"):
+    for line in text.replace("\r\n", "\n").split("\n"):
         safe = "".join(
             "\\u{:04x}".format(ord(char))
-            if (ord(char) < 32 or 127 <= ord(char) <= 159
-                or char in "\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+            if ((ord(char) < 32 and char != "\t") or 127 <= ord(char) <= 159
+                or char in "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e"
+                           "\u2066\u2067\u2068\u2069")
             else char for char in line)
         lines.append("| " + safe)
     lines.append("END QUOTED PEER BODY")
     return "\n".join(lines)
+
+
+def _strip_message_newlines(text: str) -> str:
+    """Trim complete LF and CRLF endings. Only the receiver normalizes interior lines."""
+    start, end = 0, len(text)
+    while text.startswith(("\n", "\r\n"), start):
+        start += 2 if text[start] == "\r" else 1
+    while end > start and text[end - 1] == "\n":
+        end -= 2 if text.endswith("\r\n", start, end) else 1
+    return text[start:end]
 
 
 def wrap_message(
@@ -3184,7 +3195,10 @@ def wrap_message(
     header = _from_identity(identity) if with_from else None
     footer = _reply_from_identity(identity, local=local_reply) if with_reply else None
     address = reply_address(identity, local=local_reply) if with_reply else None
-    body = text.strip("\n")
+    body = _strip_message_newlines(text)
+    if (address or footer) and body.endswith("\r"):
+        # Otherwise the footer's separator would turn a lone CR into CRLF.
+        body = body[:-1] + "\\u000d"
     parts = ([header, ""] if header else []) + [body]
     if address or footer:
         parts += ["", "---"]
