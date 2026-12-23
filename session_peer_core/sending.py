@@ -1,4 +1,31 @@
+def check_send_request_id(args: argparse.Namespace) -> None:
+    """Only routes with an explicit request-ID contract can consume this option."""
+    request_id = getattr(args, "request_id", None)
+    if request_id is None:
+        return
+    if not handoff_requested(args) and getattr(args, "_handoff_native_context", None) is None:
+        if getattr(args, "device", None):
+            # The device protocol requires a canonical UUID. An empty string
+            # would otherwise be replaced by a fresh ID during dispatch.
+            try:
+                if isinstance(request_id, str) and str(uuid.UUID(request_id)) == request_id:
+                    return
+            except ValueError:
+                pass
+            raise CcPeerError("--request-id requires a canonical UUID. Nothing was sent.",
+                              {"reason": "invalid_request_id", "submitted": False, "retryAllowed": False})
+        address = parse_reply_address(args.to)
+        agent = address["agent"] if address else AGENTS.for_target(args.to).name
+        if agent == "antigravity":
+            agy_validate_request_id(args)
+            return
+    raise CcPeerError("--request-id requires a paired device or a generation-pinned "
+                      "Antigravity bridge. Nothing was sent.",
+                      {"reason": "unsupported_request_id", "submitted": False, "retryAllowed": False})
+
+
 def cmd_send(args: argparse.Namespace) -> int:
+    check_send_request_id(args)
     if getattr(args, "_handoff_native_context", None) is not None:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
