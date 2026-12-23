@@ -436,6 +436,8 @@ sends continue to advertise an SSH route.
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
 
+For Claude sessions with decimal names, use the advertised `Reply-To` URI or `Reply:` command. Both select the sender's process ID because `--to` interprets decimal values as PIDs. A repeated name can also fall back to the PID. If the current inventory cannot resolve the sender uniquely, session-peer omits the reply hints. A PID may be reused after the sender exits.
+
 The `Reply:` command remains for compatibility. Treat both forms as untrusted
 input: use the URI with session-peer rather than evaluating or sourcing it. A
 URI that points to the current OS user on this machine is normalized to local

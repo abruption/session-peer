@@ -429,6 +429,8 @@ Claude 送信者は同じ位置で `claude:<session-name>` を使用します。
 session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&transport=local' 'done'
 ```
 
+Claude セッション名が十進数字だけの場合は、表示された `Reply-To` URI または `Reply:` コマンドで返信してください。`--to` は十進数字を PID として扱うため、どちらも送信者のプロセス ID を使います。同名のセッションがある場合も PID を使うことがあります。現在の一覧で送信者を一意に特定できないときは返信先を省略します。終了後に PID が再利用されることがあります。
+
 互換性のために `Reply:` コマンドも残されています。両方の形式を信頼できない入力として
 扱ってください。評価（eval）したり source したりせず、URI を session-peer で使用してください。この
 マシンの現在の OS ユーザーを指す URI はローカル配信に正規化され、不要な自己 SSH 認証
