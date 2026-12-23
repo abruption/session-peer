@@ -2729,6 +2729,29 @@ def generation_refused(reason: str, message: str, *, expected_generation=None) -
     return CcPeerError(message, details)
 
 
+def send_generation(args: argparse.Namespace) -> str | None:
+    """Reject malformed and paired-device inbox pins before preparing a send."""
+    expected = getattr(args, "target_generation", None)
+    validate_target_generation(expected)
+    if expected is not None and getattr(args, "device", None):
+        raise generation_refused("unsupported_target_generation",
+                                 "Paired devices use a separate generation contract")
+    return expected
+
+
+def resolve_claude_send_target(target: str, expected: str | None) -> dict:
+    try:
+        session = resolve_target(discover(include_unreachable=True), target)
+    except CcPeerError as exc:
+        if expected is not None:
+            raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
+                                     expected_generation=expected) from exc
+        raise
+    if expected is not None:
+        require_claude_generation(session, expected)
+    return session
+
+
 def process_generation(pid: int) -> str | None:
     """Use native creation evidence, never the second-resolution ps display."""
     if type(pid) is not int or pid <= 1:
@@ -5836,15 +5859,7 @@ class ClaudeAdapter(AgentAdapter):
     def submit(self, context: ExecutionContext, text: str) -> SubmissionResult:
         args = context.options
         expected = getattr(args, "target_generation", None)
-        try:
-            session = resolve_target(discover(include_unreachable=True), args.to)
-        except CcPeerError as exc:
-            if expected is not None:
-                raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
-                                         expected_generation=expected) from exc
-            raise
-        if expected is not None:
-            require_claude_generation(session, expected)
+        session = resolve_claude_send_target(args.to, expected)
         revalidate_claude_selection(session)
         # SSH has already framed the sender's message. A receiver-side
         # environment must never supply a second, unrelated sender identity.
@@ -10985,11 +11000,9 @@ def handoff_binding(args, text):
     generation = None
     session = None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "claude":
-        session = resolve_target(discover(include_unreachable=True), args.to)
-        generation = claude_generation(session)
         requested = getattr(args, "target_generation", None)
-        if requested is not None:
-            require_claude_generation(session, requested)
+        session = resolve_claude_send_target(args.to, requested)
+        generation = requested if requested is not None else claude_generation(session)
     target = str(session["pid"]) if session else args.to
     home = str(codex_home(args)) if adapter.name == "codex" else None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "codex":
@@ -11142,7 +11155,13 @@ def cmd_handoff_send(args):
     total = getattr(args, "_handoff_fixed_total", None)
     total = handoff_now() + args.wait_timeout if total is None else total
     cutoff = total - 5
+    expected_generation = send_generation(args)
     address = parse_reply_address(args.to)
+    if expected_generation is not None:
+        target = address["target"] if address else args.to
+        if AGENTS.for_target(target).name != "claude":
+            raise generation_refused("unsupported_target_generation",
+                                     "This native transport cannot atomically bind an inbox incarnation; nothing sent")
     if args.host or address is not None and address["transport"] == "ssh":
         return cmd_handoff_remote_send(args, cutoff, total)
     if args.dry_run and (args.request_ack or args.observe_delivery or args.wait_for):
@@ -12462,10 +12481,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
         return cmd_handoff_send(args)
-    expected_generation = getattr(args, "target_generation", None)
-    validate_target_generation(expected_generation)
-    if getattr(args, "device", None) and expected_generation is not None:
-        raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
+    expected_generation = send_generation(args)
     if getattr(args, "device", None):
         return optional_relay().invoke_core(args)
     resolved_address = apply_reply_target(args)
