@@ -5020,7 +5020,8 @@ PREFLIGHT_REFUSAL_REASONS = frozenset({
     "sqlite_home_configuration", "sqlite_home_system_configuration",
     "sqlite_home_managed_configuration", "sqlite_home_project_configuration",
     "consumer_directory_unverifiable", "storage_config_unverifiable",
-    "unsupported_target_generation", "state_db_missing", "thread_not_yet_persisted",
+    "unsupported_target_generation", "unsupported_request_id", "invalid_request_id",
+    "invalid_uuid", "request_id_requires_generation", "state_db_missing", "thread_not_yet_persisted",
 })
 
 
@@ -5926,6 +5927,19 @@ def agy_uuid(value: str) -> str:
         raise agy_error('invalid_uuid')
 
 
+def agy_validate_request_id(args: argparse.Namespace) -> None:
+    if getattr(args, 'request_id', None) is None:
+        return
+    try:
+        agy_uuid(args.request_id)
+        if not getattr(args, 'antigravity_generation', None):
+            raise agy_error('request_id_requires_generation')
+        agy_uuid(args.antigravity_generation)
+    except AdapterError as exc:
+        exc.details.update(submitted=False, retryAllowed=False)
+        raise
+
+
 def agy_private(path: Path, directory: bool = False) -> None:
     st = path.lstat()
     if (st.st_uid != os.getuid() or st.st_mode & 0o077 or
@@ -6280,10 +6294,7 @@ class AntigravityAdapter(AgentAdapter):
 
     def validate_send(self, args: argparse.Namespace, text: str | None = None) -> None:
         super().validate_send(args, text)
-        if getattr(args, 'request_id', None):
-            agy_uuid(args.request_id)
-            if not getattr(args, 'antigravity_generation', None):
-                raise agy_error('request_id_requires_generation')
+        agy_validate_request_id(args)
         if text is not None and ('\0' in text or len(text.encode()) > AGY_MAX_BYTES):
             raise agy_error('invalid_message')
 
@@ -12315,7 +12326,34 @@ def cmd_handoff_remote_native(args):
     return code
 
 
+def check_send_request_id(args: argparse.Namespace) -> None:
+    """Only routes with an explicit request-ID contract can consume this option."""
+    request_id = getattr(args, "request_id", None)
+    if request_id is None:
+        return
+    if not handoff_requested(args) and getattr(args, "_handoff_native_context", None) is None:
+        if getattr(args, "device", None):
+            # The device protocol requires a canonical UUID. An empty string
+            # would otherwise be replaced by a fresh ID during dispatch.
+            try:
+                if isinstance(request_id, str) and str(uuid.UUID(request_id)) == request_id:
+                    return
+            except ValueError:
+                pass
+            raise CcPeerError("--request-id requires a canonical UUID. Nothing was sent.",
+                              {"reason": "invalid_request_id", "submitted": False, "retryAllowed": False})
+        address = parse_reply_address(args.to)
+        agent = address["agent"] if address else AGENTS.for_target(args.to).name
+        if agent == "antigravity":
+            agy_validate_request_id(args)
+            return
+    raise CcPeerError("--request-id requires a paired device or a generation-pinned "
+                      "Antigravity bridge. Nothing was sent.",
+                      {"reason": "unsupported_request_id", "submitted": False, "retryAllowed": False})
+
+
 def cmd_send(args: argparse.Namespace) -> int:
+    check_send_request_id(args)
     if getattr(args, "_handoff_native_context", None) is not None:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
@@ -13372,7 +13410,7 @@ def build_parser() -> argparse.ArgumentParser:
     for sub in (listing, sending, doctor):
         sub.add_argument('--antigravity-home', help='filter registered Antigravity home on the destination')
     sending.add_argument('--antigravity-generation', help='require this registered bridge generation')
-    sending.add_argument('--request-id', help='attempt UUID for paired-device journaling or generation-pinned Antigravity deduplication')
+    sending.add_argument('--request-id', help='attempt UUID for paired devices or generation-pinned Antigravity only')
     bridge = subparsers.add_parser('antigravity-bridge', help='opt-in bridge; start inside the target agy TUI tool environment')
     bridge.add_argument('action', choices=('serve', 'stop'))
     bridge.add_argument('--thread', required=True, help='exact existing Antigravity conversation UUID')

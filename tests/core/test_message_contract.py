@@ -43,6 +43,103 @@ class MessageChecks(unittest.TestCase):
         self.assertLess(len(encoded), 128 * 1024)
 
 
+class SendRequestId(unittest.TestCase):
+    ident = "8dbaa9d6-6a76-431b-8635-d0ae827a4be1"
+
+    def invoke(self, *args):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = session_peer.main(["send", "--json", "--no-update-notice", *args])
+        return code, json.loads(output.getvalue())
+
+    def test_unsupported_ids_stop_before_input_or_dispatch(self):
+        for target, extra in (
+                ("worker", []), ("worker", ["--dry-run"]),
+                ("codex:" + self.ident, ["--wake"]),
+                ("codex:" + self.ident, ["--host", "a", "--host", "b"]),
+                ("worker", ["--correlation-id", self.ident]),
+                ("worker", ["--host", "a", "--request-ack"]),
+                ("session-peer://v1/reply?agent=claude&session=worker&transport=ssh&host=a", [])):
+            for value in (self.ident, ""):
+                with self.subTest(target=target, extra=extra, value=value), contextlib.ExitStack() as stack:
+                    effects = [stack.enter_context(mock.patch.object(session_peer, name)) for name in
+                               ("read_message", "cmd_handoff_send", "tailscale_status", "sender_identity",
+                                "SshTransport", "LocalTransport", "HandoffLedger", "queue_codex")]
+                    code, result = self.invoke("--to", target, "--request-id", value, *extra)
+                    self.assertEqual(code, 1)
+                    if extra.count("--host") > 1:
+                        self.assertIsInstance(result, list)
+                        self.assertEqual([row["host"] for row in result], ["a", "b"])
+                    for row in result if isinstance(result, list) else [result]:
+                        self.assertFalse(row["ok"])
+                        self.assertEqual(row["reason"], "unsupported_request_id")
+                        self.assertFalse(row["submitted"])
+                        self.assertFalse(row["retryAllowed"])
+                    for effect in effects:
+                        effect.assert_not_called()
+
+    def test_structured_preview_does_not_echo_the_id(self):
+        uri = "session-peer://v1/reply?agent=codex&session=" + self.ident + "&transport=local"
+        code, result = self.invoke("--to", uri, "--dry-run", "--explain-json", "--request-id", self.ident)
+        self.assertEqual(code, 1)
+        self.assertEqual(result["refusalReason"], "unsupported_request_id")
+        self.assertEqual(result["checked"]["agent"], "codex")
+        self.assertEqual(result["limitations"]["submission"], "not_attempted")
+        self.assertNotIn(self.ident, json.dumps(result))
+
+    def test_device_ids_reach_only_the_device_dispatcher(self):
+        with mock.patch.object(session_peer, "optional_relay") as relay, \
+             mock.patch.object(session_peer, "read_message") as read:
+            argv = ["send", "--device", "a" * 64, "--to", "review", "--no-update-notice",
+                    "--message", "hi", "--request-id"]
+            for invalid in ("", "invalid", self.ident.upper()):
+                code, result = self.invoke(*argv[1:], invalid)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["reason"], "invalid_request_id")
+                self.assertFalse(result["submitted"])
+                self.assertFalse(result["retryAllowed"])
+                relay.assert_not_called()
+                read.assert_not_called()
+            relay.return_value.invoke_core.return_value = 0
+            self.assertEqual(session_peer.main([*argv, self.ident]), 0)
+            self.assertEqual(relay.return_value.invoke_core.call_args.args[0].request_id, self.ident)
+
+    def test_bridge_id_validation_precedes_input_and_reply_resolution(self):
+        uri = "session-peer://v1/reply?agent=antigravity&session=" + self.ident
+        for target in ("antigravity:" + self.ident, uri + "&transport=local",
+                       uri + "&transport=ssh&host=fixture"):
+            for value, reason in (("", "invalid_uuid"), ("invalid", "invalid_uuid"),
+                                  (self.ident, "request_id_requires_generation")):
+                with self.subTest(target=target, value=value), \
+                     mock.patch.object(session_peer, "read_message") as read, \
+                     mock.patch.object(session_peer, "is_self_ssh_destination") as resolve, \
+                     mock.patch.object(session_peer, "agy_rpc") as rpc:
+                    code, result = self.invoke("--to", target, "--request-id", value)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["reason"], reason)
+                    self.assertFalse(result["submitted"])
+                    self.assertFalse(result["retryAllowed"])
+                    read.assert_not_called()
+                    resolve.assert_not_called()
+                    rpc.assert_not_called()
+
+    def test_bridge_id_still_requires_a_generation_and_is_forwarded(self):
+        uri = "session-peer://v1/reply?agent=antigravity&session=" + self.ident + "&transport=local"
+        args = session_peer.build_parser().parse_args(
+            ["send", "--to", uri, "--antigravity-generation", self.ident, "--request-id", self.ident])
+        session_peer.check_send_request_id(args)
+        session_peer.apply_reply_target(args)
+        adapter = session_peer.AGENTS.get("antigravity")
+        adapter.validate_send(args)
+        self.assertEqual(adapter.remote_options(args)[-2:], ["--request-id", self.ident])
+        args.antigravity_generation = None
+        with self.assertRaisesRegex(session_peer.CcPeerError, "request_id_requires_generation"):
+            adapter.validate_send(args)
+        args.request_id = ""
+        with self.assertRaisesRegex(session_peer.CcPeerError, "invalid_uuid"):
+            adapter.validate_send(args)
+
+
 class TargetResolution(unittest.TestCase):
     @staticmethod
     def session(pid, name, reachable=True):

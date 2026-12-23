@@ -272,7 +272,7 @@ def build_parser() -> argparse.ArgumentParser:
     for sub in (listing, sending, doctor):
         sub.add_argument('--antigravity-home', help='filter registered Antigravity home on the destination')
     sending.add_argument('--antigravity-generation', help='require this registered bridge generation')
-    sending.add_argument('--request-id', help='attempt UUID for paired-device journaling or generation-pinned Antigravity deduplication')
+    sending.add_argument('--request-id', help='attempt UUID for paired devices or generation-pinned Antigravity only')
     bridge = subparsers.add_parser('antigravity-bridge', help='opt-in bridge; start inside the target agy TUI tool environment')
     bridge.add_argument('action', choices=('serve', 'stop'))
     bridge.add_argument('--thread', required=True, help='exact existing Antigravity conversation UUID')

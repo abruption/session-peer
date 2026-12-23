@@ -16,6 +16,19 @@ def agy_uuid(value: str) -> str:
         raise agy_error('invalid_uuid')
 
 
+def agy_validate_request_id(args: argparse.Namespace) -> None:
+    if getattr(args, 'request_id', None) is None:
+        return
+    try:
+        agy_uuid(args.request_id)
+        if not getattr(args, 'antigravity_generation', None):
+            raise agy_error('request_id_requires_generation')
+        agy_uuid(args.antigravity_generation)
+    except AdapterError as exc:
+        exc.details.update(submitted=False, retryAllowed=False)
+        raise
+
+
 def agy_private(path: Path, directory: bool = False) -> None:
     st = path.lstat()
     if (st.st_uid != os.getuid() or st.st_mode & 0o077 or
@@ -370,10 +383,7 @@ class AntigravityAdapter(AgentAdapter):
 
     def validate_send(self, args: argparse.Namespace, text: str | None = None) -> None:
         super().validate_send(args, text)
-        if getattr(args, 'request_id', None):
-            agy_uuid(args.request_id)
-            if not getattr(args, 'antigravity_generation', None):
-                raise agy_error('request_id_requires_generation')
+        agy_validate_request_id(args)
         if text is not None and ('\0' in text or len(text.encode()) > AGY_MAX_BYTES):
             raise agy_error('invalid_message')
 
