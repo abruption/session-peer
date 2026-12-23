@@ -26,14 +26,43 @@ control integration suite additionally requires `npm ci` in `control/` and
 `SESSION_PEER_CONTROL_INTEGRATION=1`; without that explicit opt-in, the live
 Node/Python fixture is skipped.
 
-The CI matrix includes standard CPython 3.9/3.13/3.14 core fixture cells on
-macOS/Linux and retains Windows CPython 3.13. The 3.14 core cells run the
-generated-standalone, core, adapter, Codex and distribution-source checks.
-Separate macOS/Linux
-3.14 package cells build wheel/sdist, verify their full contents and install
-each independently in fresh environments, checking the installed import origin,
-exact CLI version, help and dependency consistency. The existing Linux 3.13
-package cell is retained.
+## GitHub Actions coverage
+
+Core checks cover CPython 3.9 on Ubuntu 24.04, CPython 3.13 and 3.14 on
+Ubuntu, and CPython 3.13 on Windows. The native steering fixture also runs on
+Windows. The Linux package cells on 3.13 and 3.14 check wheel and sdist contents,
+fresh installs, installed import origin, CLI version and help, and dependencies.
+
+Linux also runs all four MCP profiles on Python 3.10, 3.13 and 3.14, Relay on
+Python 3.11, 3.13 and 3.14, and Control on the current Node 22, 24 and 26 versions
+and their supported minimums. The required `release gate` aggregates the
+remaining workflow jobs. Check the run for the exact commit before release.
+
+## Local macOS validation
+
+Run the macOS checks on Apple silicon before releasing, and run the affected
+groups when reviewing changes to macOS behavior. Start from a clean checkout
+of the exact candidate commit. Use isolated Python environments, temporary
+fixtures and fresh lockfile installs. Record the commit, macOS version,
+architecture, tool versions, results and skips with the release evidence or
+PR. Treat missing or failed macOS evidence as outstanding even when the GitHub
+`release gate` is green.
+
+| Coverage | Local checks |
+| --- | --- |
+| Core and adapters | On CPython 3.9, 3.13 and 3.14 install the test pins in `.github/requirements/test.txt`, plus `ssh-test.txt` on 3.13. Check generated source and run core, adapter, Codex, distribution source and `tests.mcp_integration.test_cli_capture` tests. |
+| Native steering | On CPython 3.13, install `.[steering]` and run `experiments/codex_steering/platform_fixture.py` with the installed entry point and the checksum-verified, pinned Apple silicon Codex release asset. The fixture uses a synthetic provider. |
+| Wheel and sdist | On CPython 3.14, use the pinned build requirements, verify archive contents and install each artifact in a fresh environment. Check the import location, CLI version and help, and run `pip check`. |
+| MCP | On Python 3.10, 3.13 and 3.14, run all four SDK profiles below. Use a separate opposite-major client via `SESSION_PEER_MCP_CLIENT_PYTHON` and set `SESSION_PEER_MCP_REQUIRE_CLIENT=1`. Keep resolved package lists and audit both environments. |
+| Relay | Run the Relay suite on Python 3.11, 3.13 and 3.14 with the Relay extra installed. |
+| Control | For Node 22, 24 and 26, run `npm ci --engine-strict`, type checks, build/tests and the production dependency audit in `control/`. Run the Node/Python integration suite with `SESSION_PEER_CONTROL_INTEGRATION=1` after each build. |
+
+The [previous hosted macOS configuration](https://github.com/abruption/session-peer/blob/1dad1f23b9b7cf1b8e43403c4e5bebbc91c3cd21/.github/workflows/ci.yml)
+records the original fixture and audit commands, including the native steering
+download and checksum. Use the pin required by the candidate version of the
+fixture.
+
+## MCP SDK profiles
 
 At the 2026-11-09 preparation checkpoint, the v1.5.0 source candidate's MCP CI
 was configured for Python 3.10/3.13/3.14 on macOS/Linux with four SDK profiles,
@@ -58,12 +87,9 @@ the exact-head run and reports. Existing latest-resolution and release audits
 remain required. At that preparation checkpoint, published v1.4.2 used SDK 1;
 ordinary package installation or upgrade did not deliver the candidate.
 
-Relay fixtures also run on macOS/Linux with Python 3.11/3.13/3.14. All core,
-package, MCP and Relay cells are required by the existing release gate. These
-are fixture/package checks, not new live native-agent, SSH, Windows 3.14 or
-free-threaded Python acceptance. Python floors remain core 3.9, MCP 3.10 and
-Relay 3.11. CI outcomes must be recorded at the exact reviewed source before
-expanding supported-version metadata.
+Python floors remain core 3.9, MCP 3.10 and Relay 3.11. Fixture and package checks
+do not establish live native-agent, SSH, Windows 3.14 or free-threaded Python
+acceptance.
 
 After building exactly one wheel and one sdist, validate the full distribution
 contract with:

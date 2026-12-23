@@ -62,10 +62,8 @@ def cells(name):
 class PythonMatrix(unittest.TestCase):
     def test_core_floors_new_posix_interpreter_and_windows_are_retained(self):
         actual = {(x['os'], x['python']) for x in cells('test')}
-        expected = set(product(('ubuntu-latest', 'macos-latest'), ('3.9', '3.13', '3.14')))
-        expected.remove(('ubuntu-latest', '3.9'))
-        expected.add(('ubuntu-24.04', '3.9'))
-        expected.add(('windows-latest', '3.13'))
+        expected = {('ubuntu-24.04', '3.9'), ('ubuntu-latest', '3.13'),
+                    ('ubuntu-latest', '3.14'), ('windows-latest', '3.13')}
         self.assertEqual(expected, actual)
         for suite in ('core', 'adapters', 'codex', 'distribution'):
             self.assertIn('unittest discover -s tests/' + suite, job('test'))
@@ -73,10 +71,10 @@ class PythonMatrix(unittest.TestCase):
 
     def test_optional_profiles_keep_their_minimums_and_all_release_gates(self):
         mcp = {(x['os'], x['python'], x['profile']) for x in cells('mcp')}
-        self.assertEqual(set(product(('ubuntu-latest', 'macos-latest'),
+        self.assertEqual(set(product(('ubuntu-latest',),
                                      ('3.10', '3.13', '3.14'), ('minimum', 'latest1', 'minimum2', 'latest2'))), mcp)
         relay = {(x['os'], x['python']) for x in cells('relay')}
-        self.assertEqual(set(product(('ubuntu-latest', 'macos-latest'), ('3.11', '3.13', '3.14'))), relay)
+        self.assertEqual({('ubuntu-latest', version) for version in ('3.11', '3.13', '3.14')}, relay)
         for profile in ('minimum', 'latest1', 'minimum2', 'latest2'):
             self.assertIn('constraint=.github/requirements/mcp-' + profile + '.txt', job('mcp'))
         self.assertIn('--constraint "$constraint"', job('mcp'))
@@ -92,7 +90,7 @@ class PythonMatrix(unittest.TestCase):
             self.assertNotIn('continue-on-error', job(name))
 
     def test_package_cells_build_and_install_both_artifacts_on_314(self):
-        self.assertEqual({('ubuntu-latest', '3.13'), ('ubuntu-latest', '3.14'), ('macos-latest', '3.14')},
+        self.assertEqual({('ubuntu-latest', '3.13'), ('ubuntu-latest', '3.14')},
                          {(x['os'], x['python']) for x in cells('package')})
         package = job('package')
         self.assertIn('python-version: ${{ matrix.python }}', package)
