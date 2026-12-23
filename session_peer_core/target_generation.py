@@ -11,6 +11,29 @@ def generation_refused(reason: str, message: str, *, expected_generation=None) -
     return CcPeerError(message, details)
 
 
+def send_generation(args: argparse.Namespace) -> str | None:
+    """Reject malformed and paired-device inbox pins before preparing a send."""
+    expected = getattr(args, "target_generation", None)
+    validate_target_generation(expected)
+    if expected is not None and getattr(args, "device", None):
+        raise generation_refused("unsupported_target_generation",
+                                 "Paired devices use a separate generation contract")
+    return expected
+
+
+def resolve_claude_send_target(target: str, expected: str | None) -> dict:
+    try:
+        session = resolve_target(discover(include_unreachable=True), target)
+    except CcPeerError as exc:
+        if expected is not None:
+            raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
+                                     expected_generation=expected) from exc
+        raise
+    if expected is not None:
+        require_claude_generation(session, expected)
+    return session
+
+
 def process_generation(pid: int) -> str | None:
     """Use native creation evidence, never the second-resolution ps display."""
     if type(pid) is not int or pid <= 1:

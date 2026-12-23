@@ -1,6 +1,7 @@
 """Opt-in bridge protocol and adapter regressions; no model calls."""
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -33,6 +34,15 @@ class Protocol(unittest.TestCase):
     def req(self, **changes):
         return {'op': 'send', 'generation': GEN, 'target': THREAD,
                 'requestId': str(uuid.uuid4()), 'text': 'hello\n한국어', **changes}
+
+    def test_uncertain_owner_never_reports_ready_or_submits(self):
+        with mock.patch.object(p, 'agy_owner_live', return_value=None), \
+             mock.patch.object(p.subprocess, 'run') as run:
+            for request in ({'op': 'status', 'generation': GEN}, self.req()):
+                with self.assertRaisesRegex(p.AdapterError, 'owner_unverifiable'):
+                    self.bridge.handle(request)
+            run.assert_not_called()
+            self.assertFalse(self.bridge.seen)
 
     def test_submission_dedup_and_conflict(self):
         req = self.req()
@@ -245,6 +255,159 @@ class Adapter(unittest.TestCase):
 
 @unittest.skipUnless(os.name=='posix','Unix bridge')
 class Lifecycle(unittest.TestCase):
+    def test_timeout_before_startup_publishes_no_registration(self):
+        with tempfile.TemporaryDirectory(prefix='sp-owner-', dir='/tmp') as directory:
+            root = Path(directory)
+            errors = io.StringIO()
+            output = io.StringIO()
+            with mock.patch.object(p, 'agy_root', return_value=root), \
+                    mock.patch.object(p, 'agy_process', side_effect=subprocess.TimeoutExpired('ps', 3)), \
+                    contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                code = p.main(['antigravity-bridge', 'serve', '--thread', THREAD])
+            self.assertNotEqual(code, 0)
+            self.assertIn('owner_unverifiable', errors.getvalue())
+            self.assertFalse(output.getvalue())
+            self.assertFalse(list(root.iterdir()))
+
+    def test_uncertain_registration_only_permits_stopping_its_generation(self):
+        with tempfile.TemporaryDirectory(prefix='sp-stop-', dir='/tmp') as directory:
+            root = Path(directory)
+            args = p.build_parser().parse_args(['antigravity-bridge', 'stop', '--thread', THREAD,
+                                                '--antigravity-home', directory])
+            key = hashlib.sha256((str(root.resolve()) + '\0' + THREAD).encode()).hexdigest()[:32]
+            path = root / (key + '.json')
+            path.write_text(json.dumps({**INFO, 'schemaVersion': 1, 'antigravityHome': str(root.resolve())}))
+            path.chmod(0o600)
+            with mock.patch.object(p, 'agy_root', return_value=root), \
+                    mock.patch.object(p, 'agy_owner_live', return_value=None), \
+                    mock.patch.object(p, 'agy_rpc', return_value={'stopped': True}) as rpc, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(p.agy_registrations(args), [])
+                rpc.assert_not_called()
+                self.assertEqual(p.cmd_agy_bridge(args), 0)
+                rpc.assert_called_once()
+                self.assertEqual(rpc.call_args.args[1], {'op': 'stop', 'generation': GEN})
+                for error in (FileNotFoundError(), ConnectionRefusedError()):
+                    rpc.side_effect = error
+                    with self.assertRaisesRegex(p.AdapterError, 'not_registered'):
+                        p.cmd_agy_bridge(args)
+                    self.assertTrue(path.exists())
+                rpc.side_effect = None
+                rpc.return_value = {'ok': False, 'reason': 'stale_generation'}
+                with self.assertRaisesRegex(p.AdapterError, 'stop_refused'):
+                    p.cmd_agy_bridge(args)
+
+    def test_macos_presence_uses_numeric_names_and_preserves_uncertainty(self):
+        process = {'pid': 12, 'uid': os.getuid(), 'comm': 'agy', 'start': 'born'}
+        path = Path(INFO['antigravityHome']) / 'presence' / (THREAD + '.lock')
+        with mock.patch.object(p.sys, 'platform', 'darwin'), \
+             mock.patch.object(p, 'agy_process', return_value=process), \
+             mock.patch.object(p, '_lsof_executable', return_value='/usr/sbin/lsof'), \
+             mock.patch.object(p.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, 'p12\nn' + str(path) + '\n')
+            self.assertTrue(p.agy_owner_live(INFO))
+            self.assertEqual(run.call_args.args[0], ['/usr/sbin/lsof', '-nP', '-a', '-p', '12', '-Fn'])
+            self.assertEqual(run.call_args.kwargs['timeout'], 3)
+            run.return_value = subprocess.CompletedProcess([], 0, 'n/other\n')
+            self.assertIs(p.agy_owner_live(INFO), False)
+            run.return_value = subprocess.CompletedProcess([], 1, '')
+            self.assertIsNone(p.agy_owner_live(INFO))
+            run.side_effect = subprocess.TimeoutExpired('lsof', 3)
+            self.assertIsNone(p.agy_owner_live(INFO))
+
+    def test_both_macos_process_lookups_can_time_out(self):
+        row = subprocess.CompletedProcess([], 0, '1 123 /bin/agy\n', '')
+        timeout = subprocess.TimeoutExpired('ps', 3)
+        with mock.patch.object(p.sys, 'platform', 'darwin'), \
+             mock.patch.object(p, 'agy_has_presence') as presence:
+            for observations in ([timeout], [row, timeout]):
+                with mock.patch.object(p.subprocess, 'run', side_effect=observations):
+                    self.assertIsNone(p.agy_owner_live(INFO))
+            for stdout, stderr, expected in (('', '', False), ('', 'error', None), ('bad', '', None)):
+                observation = subprocess.CompletedProcess([], 1, stdout, stderr)
+                with mock.patch.object(p.subprocess, 'run', return_value=observation):
+                    self.assertIs(p.agy_owner_live(INFO), expected)
+            presence.assert_not_called()
+
+    def test_serve_refuses_an_unverified_request_and_propagates_owner_exit(self):
+        with tempfile.TemporaryDirectory(prefix='sp-rpc-', dir='/tmp') as directory:
+            home = Path(directory)
+            (home / 'bin').mkdir()
+            (home / 'bin/agentapi').touch(mode=0o700)
+            for observations, operations, expected in (
+                    ([True, False], ['status'], 'owner_not_live'),
+                    ([None, None], ['status', 'stop'], 'owner_unverifiable')):
+                requests = [{'op': op, 'generation': GEN} for op in operations]
+                errors = io.StringIO()
+                with self.subTest(observations=observations), \
+                     mock.patch.object(p, 'agy_root', return_value=home), \
+                     mock.patch.object(p, 'agy_owner', return_value={'pid': 12, 'start': 'born'}), \
+                     mock.patch.object(p, 'agy_owner_live', side_effect=observations) as live, \
+                     mock.patch.object(p.uuid, 'uuid4', return_value=GEN), \
+                     mock.patch.object(p.socket.socket, 'accept', return_value=(mock.MagicMock(), None)), \
+                     mock.patch.object(p, 'agy_peer_uid', return_value=os.getuid()), \
+                     mock.patch.object(p, 'agy_read_frame', side_effect=requests), \
+                     mock.patch.object(p, 'agy_write_frame') as write, \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                    code = p.main(['antigravity-bridge', 'serve', '--thread', THREAD,
+                                   '--antigravity-home', directory])
+                    refused = write.call_args_list[0].args[1]
+                    self.assertEqual(refused['reason'], expected)
+                    self.assertFalse(refused['submitted'])
+                    self.assertFalse(refused['retryAllowed'])
+                    self.assertEqual(live.call_count, 2)
+                    if operations[-1] == 'stop':
+                        self.assertEqual(code, 0)
+                        self.assertEqual(write.call_args.args[1], {'stopped': True})
+                    else:
+                        self.assertNotEqual(code, 0)
+                        self.assertIn(expected, errors.getvalue())
+                    self.assertFalse(list(home.glob('*.sock')))
+                    self.assertFalse(list(home.glob('*.json')))
+
+    def test_exited_owner_is_definitively_gone(self):
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as owner:
+            self.assertEqual(owner.wait(timeout=10), 0)
+            self.assertIs(p.agy_owner_live({**INFO, 'ownerPid': owner.pid}), False)
+
+    def test_serve_distinguishes_uncertainty_recovery_death_and_ttl(self):
+        with tempfile.TemporaryDirectory(prefix='sp-probe-', dir='/tmp') as directory:
+            home = Path(directory)
+            api = home / 'bin/agentapi'
+            api.parent.mkdir()
+            api.touch(mode=0o700)
+            command = ['antigravity-bridge', 'serve', '--thread', THREAD,
+                       '--antigravity-home', directory, '--ttl', '10']
+            for observations, reason in (([None, None, None], 'owner_unverifiable'),
+                                         ([False], 'owner_not_live'),
+                                         ([None, None, True, None, None, True], None)):
+                clock = mock.Mock()
+                clock.monotonic.return_value = 0
+                pending = iter(observations)
+                def probe(info):
+                    try:
+                        return next(pending)
+                    except StopIteration:
+                        clock.monotonic.return_value = 10
+                        return None
+                errors = io.StringIO()
+                with self.subTest(observations=observations), \
+                     mock.patch.object(p, 'agy_root', return_value=home), \
+                     mock.patch.object(p, 'agy_owner', return_value={'pid': 12, 'start': 'born'}), \
+                     mock.patch.object(p, 'agy_owner_live', side_effect=probe) as live, \
+                     mock.patch.object(p, 'time', clock), \
+                     mock.patch.object(p.socket.socket, 'accept', side_effect=socket.timeout), \
+                     contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                    code = p.main(command)
+                    self.assertEqual(live.call_count, len(observations) + (reason is None))
+                    if reason:
+                        self.assertNotEqual(code, 0)
+                        self.assertIn(reason, errors.getvalue())
+                    else:
+                        self.assertEqual(code, 0, errors.getvalue())
+                    self.assertFalse(list(home.glob('*.sock')))
+                    self.assertFalse(list(home.glob('*.json')))
+
     def test_real_socket_signal_cleanup_and_stale_restart(self):
         with tempfile.TemporaryDirectory(prefix='sp85-', dir='/tmp') as d:
             root=Path(d);home=root/'home';runtime=root/'run';runtime.mkdir(mode=0o700)

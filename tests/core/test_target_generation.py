@@ -171,6 +171,67 @@ class TargetGeneration(unittest.TestCase):
         self.assertEqual(code, 1)
         relay.assert_not_called()
 
+    def test_handoff_rejects_unsupported_generations_before_preparation(self):
+        thread = "11111111-1111-1111-1111-111111111111"
+        uri = "session-peer://v1/reply?agent=codex&session=" + thread + "&transport=ssh&host=fixture"
+        for target, extra in (("alias", ["--device", "a" * 64]),
+                              ("codex:" + thread, []), ("antigravity:" + thread, []),
+                              ("codex:" + thread, ["--host", "fixture"]), (uri, [])):
+            for token, reason in (("bad", "invalid_target_generation"),
+                                  ("tg1:" + "b" * 64, "unsupported_target_generation")):
+                with self.subTest(target=target, extra=extra, reason=reason), contextlib.ExitStack() as stack:
+                    effects = [stack.enter_context(mock.patch.object(peer, name)) for name in
+                               ("read_handoff_stdin", "HandoffLedger", "handoff_sender_preflight",
+                                "optional_relay", "queue_codex", "post_to_socket", "run_codex_wake",
+                                "SshTransport")]
+                    code, result = self.invoke("send", "--to", target, "--request-ack",
+                                               "--target-generation", token, *extra)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["reason"], reason)
+                    self.assertEqual(result["status"], "refused")
+                    self.assertFalse(result["submitted"])
+                    self.assertFalse(result["retryAllowed"])
+                    for effect in effects:
+                        effect.assert_not_called()
+
+    @unittest.skipIf(peer.IS_WINDOWS, "local handoff ledgers require POSIX")
+    def test_paired_handoff_pin_leaves_initialized_ledger_unchanged(self):
+        root = self.root / "ledger"
+        peer.HandoffLedger(root).initialize()
+        path = root / "ledger.json"
+        before = path.read_bytes()
+        with mock.patch.object(peer, "handoff_root", return_value=root):
+            for flags in (["--request-ack"], ["--correlation-id", "8dbaa9d6-6a76-431b-8635-d0ae827a4be1"]):
+                code, result = self.invoke("send", "--to", "alias", "--device", "a" * 64,
+                                           "--target-generation", "tg1:" + "b" * 64,
+                                           "--message=x", *flags)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["reason"], "unsupported_target_generation")
+                self.assertTrue(path.read_bytes() == before)
+
+    def test_claude_handoff_checks_the_original_pin_before_preparation(self):
+        token = "tg1:" + "a" * 64
+        args = ("send", "--to", "worker", "--request-ack", "--target-generation", token, "--message=x")
+        for rows, actual, reason in (([], None, "stale_target"),
+                                     ([self.row], "tg1:" + "b" * 64, "stale_target"),
+                                     ([self.row], None, "target_generation_unavailable")):
+            with self.subTest(reason=reason, rows=len(rows)), \
+                    mock.patch.object(peer, "discover", return_value=rows), \
+                    mock.patch.object(peer, "claude_generation", return_value=actual), \
+                    mock.patch.object(peer, "HandoffLedger") as ledger:
+                code, result = self.invoke(*args)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["reason"], reason)
+                self.assertFalse(result["submitted"])
+                ledger.assert_not_called()
+        with mock.patch.object(peer, "discover", return_value=[self.row]), \
+                mock.patch.object(peer, "claude_generation", return_value=token), \
+                mock.patch.object(peer, "HandoffLedger") as ledger:
+            ledger.return_value.prepare.side_effect = peer.handoff_error("fixture_stop")
+            _, result = self.invoke(*args)
+            self.assertEqual(result["reason"], "fixture_stop")
+            self.assertEqual(ledger.return_value.prepare.call_args.args[1], token)
+
     def test_opt_in_discovery_and_remote_arg_forwarding(self):
         with mock.patch.object(peer, "discover", return_value=[self.row]), \
                 mock.patch.object(peer, "process_generation", return_value="precise-birth-1"):

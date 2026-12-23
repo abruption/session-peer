@@ -96,12 +96,17 @@ the observed distinction:
   but submits through its selected server. [Queue processor](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/app-server/src/request_processors/thread_queue_processor.rs#L253)
   requires that server's loaded thread or persisted history.
 
-Thus, **an already shared-server-connected blank TUI can receive; an arbitrary
-embedded blank TUI cannot be claimed reachable externally after startup**. A
-safe product feature would require explicit shared-endpoint/owner/target binding
-and must refuse unavailable embedded targets, not create a substitute session.
-No Linux/Windows, remote machine, arbitrary Orca TUI, restart recovery, or general
-production support is established by these macOS tests.
+On macOS with Codex 0.162.1, the PTY showed receipt in the blank TUI attached
+to the shared server. In the separate embedded TUI run the external client
+could not connect. The source review above found no external transport for
+that in-process client. The [revised history check](#server-owned-turn-evidence-instead-of-local-sqlite)
+can refuse an unsaved thread before queueing. Reproducing receipt with that
+check remains an open part of #306.
+
+A product implementation must bind the selected endpoint, owner and target.
+It must refuse unavailable embedded targets and must not create a substitute
+session. The macOS trials leave Linux, Windows, remote machines, arbitrary
+Orca TUIs, restart recovery and general production support unverified.
 
 The harness's exclusive-server assumption, UUID/cwd/status checks and assertions
 are experiment preconditions, not production PID/start-time/generation binding.

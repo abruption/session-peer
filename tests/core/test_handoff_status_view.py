@@ -35,10 +35,12 @@ class HandoffStatusView(unittest.TestCase):
         return {path.name: (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns)
                 for path in root.iterdir() if path.is_file()}
 
-    def status(self, *, as_json=True, root=None, correlation=None):
+    def status(self, *, as_json=True, root=None, correlation=None, explain=False):
         command = ["handoff", "status", "--correlation-id", correlation or self.correlation]
         if as_json:
             command.append("--json")
+        if explain:
+            command.append("--explain")
         out, err = io.StringIO(), io.StringIO()
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(peer, "handoff_root", return_value=root or self.ledger.root))
@@ -208,15 +210,57 @@ class HandoffStatusView(unittest.TestCase):
         self.submitted("satisfied", acknowledged=True)
         self.ledger.quarantine_restored()
         before = self.snapshot()
+        diagnostic = ("Handoff operation refused. Restored history is quarantined. "
+                      "The recorded wait was satisfied, but its ACK evidence is unavailable. "
+                      "Reconcile the original request with the receiver. Do not resend or edit the ledger.")
         for as_json in (True, False):
             code, output, error = self.status(as_json=as_json)
             self.assertEqual(code, 1)
             if as_json:
                 self.assertEqual(output["reason"], "invalid_handoff")
+                self.assertFalse(output["retryAllowed"])
+                self.assertEqual(output["error"], diagnostic)
                 self.assertNotIn("handoff", output)
+                self.assertNotIn("handoffQuery", output)
+                self.assertNotIn("ledgerEpoch", output)
+                self.assertNotIn("native-private-sentinel", json.dumps(output))
             else:
-                self.assertIn("Handoff operation refused", error)
+                self.assertEqual(error.strip(), "session-peer: " + diagnostic)
             self.assertTrue(before == self.snapshot(), "query rewrote quarantined terminal wait")
+        code, output, error = self.status(as_json=False, explain=True)
+        self.assertEqual(code, 1)
+        self.assertIn(diagnostic, error)
+        self.assertNotIn("native-private-sentinel", output + error)
+        self.assertTrue(before == self.snapshot(), "explanation rewrote quarantined history")
+
+    def test_only_quarantine_with_a_latest_satisfied_ack_wait_gets_recovery_guidance(self):
+        record = self.submitted("satisfied", acknowledged=True)
+        self.assertEqual(peer.handoff_public(self.epoch, record)["state"], "acknowledged")
+        record.update(submission="unknown", ack=None, native=None)
+        with self.assertRaises(peer.CcPeerError) as refused:
+            peer.handoff_public(self.epoch, record)
+        self.assertEqual(refused.exception.details["reason"], "invalid_handoff")
+        self.assertNotIn("quarantined", str(refused.exception))
+        self.ledger.quarantine_restored()
+        _, record = self.ledger.record(self.correlation, read_only=True)
+        for goal in (None, "delivered"):
+            wait = record["waits"][-1].copy()
+            if goal is None:
+                del wait["for"]
+            else:
+                wait["for"] = goal
+            with self.assertRaises(peer.CcPeerError) as invalid:
+                peer.handoff_public(self.epoch, {**record, "waits": [wait]})
+            self.assertEqual(invalid.exception.details, peer.handoff_error("invalid_handoff").details)
+            self.assertNotIn("ACK evidence", str(invalid.exception))
+        record["waits"].append({**record["waits"][0], "operationId": str(peer.uuid.uuid4()),
+                                "status": "timed_out_unknown"})
+        view = peer.handoff_public(self.epoch, record)
+        self.assertEqual(view["wait"]["status"], "timed_out_unknown")
+        self.assertEqual(view["nextActions"], ["reconcile"])
+        self.assertEqual(view["ack"]["status"], "unsupported")
+        record["waits"][-1].update(status="failed", reason="history_unavailable")
+        self.assertEqual(peer.handoff_public(self.epoch, record)["nextActions"], ["reconcile"])
 
     def test_missing_corrupt_and_unknown_id_keep_query_errors_and_initialize_nothing(self):
         missing = self.root / "missing"
