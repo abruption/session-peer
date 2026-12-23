@@ -74,6 +74,24 @@ class NativeRelay(unittest.IsolatedAsyncioTestCase):
     async def call(self,op,body=None,ident=None,route='direct'):
         return await exchange(self.client,self.host.device,op,body,ident,route,self.client_token)
 
+    async def test_paired_listing_over_relay_uses_only_allowed_aliases(self):
+        from types import SimpleNamespace
+        from session_peer_relay.paired_discovery import discover
+
+        token = self.root / 'admission'
+        private_write(token, self.client_token)
+        args = SimpleNamespace(device_state=str(self.client.root), device_route='relay',
+                               relay_admission_file=str(token), agent='claude')
+        result = await asyncio.wait_for(asyncio.to_thread(discover, args), 14)
+        self.assertTrue(result['complete'], result)
+        self.assertEqual(len(result['peers']), 1)
+        peer = result['peers'][0]
+        self.assertEqual(peer['device'], self.host.device)
+        self.assertEqual(peer['route'], 'relay')
+        self.assertEqual([row['target'] for row in peer['sessions']], ['review'])
+        self.assertFalse(self.effects)
+        self.assertNotIn(self.client_token, json.dumps(result))
+
     async def test_route_update_preserves_pin_and_receipt(self):
         from types import SimpleNamespace
         from session_peer_relay.cli import manage

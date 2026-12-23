@@ -111,6 +111,12 @@ Send의 메시지 입력 요구사항과 한도는 동일합니다. 평소처럼
 [페어링 기기 설정 및 운영 가이드](paired-devices.md)를 따르세요. 베타 버전은
 NAT 통과나 호스팅된 퍼블릭 서비스를 제공하지 않습니다.
 
+`list --paired`를 실행하면 지정한 기존 비공개 상태 디렉터리에 페어링된 수신 기기 여러 대에 접속합니다. 로컬 세션은 제외합니다. 기기 한 대를 조회하려면 `list --device`를 사용하세요. 일반 `list`와 `--all`의 범위는 기존과 같습니다.
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
+
 Direct를 사용하려면 수신기의 사설 TCP 포트에 접근할 수 있어야 합니다. Abruption의 호스팅 Relay는 2026-11-27에 종료했습니다. 직접 운영하는 Relay는 계속 사용할 수 있습니다. [종료 공지](https://github.com/abruption/session-peer/issues/413)
 
 Antigravity는 기존 TUI 내에서 명시적으로 시작된 브리지를 필요로 합니다.
