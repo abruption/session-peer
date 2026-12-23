@@ -445,10 +445,11 @@ class Collector(unittest.IsolatedAsyncioTestCase):
         codex_home, claude_home = root / 'codex', root / 'claude'
         codex_home.mkdir()
         (claude_home / 'sessions').mkdir(parents=True)
-        with sqlite3.connect(codex_home / 'state_5.sqlite') as connection:
+        with contextlib.closing(sqlite3.connect(codex_home / 'state_5.sqlite')) as connection:
             connection.execute('CREATE TABLE threads(id TEXT,title TEXT,name TEXT,cwd TEXT,updated_at INTEGER,archived INTEGER,rollout_path TEXT)')
             connection.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?)',
                 ('owned-saved-thread', 'fallback title', 'native saved name\nsecond line', '/private-fixture', 1, 0, '/private-rollout'))
+            connection.commit()
         (claude_home / 'sessions' / (str(os.getpid()) + '.json')).write_text(json.dumps({
             'pid': os.getpid(), 'name': 'owned-registry-fixture', 'messagingSocketPath': ''}))
         adapter = peer.Adapter({'fixture': {'agents': ['codex', 'claude'], 'capabilities': ['list'],
