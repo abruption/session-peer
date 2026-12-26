@@ -5,10 +5,10 @@ on:
     branches: [main]
   pull_request:
 
-# Cancel only obsolete PR validation; never coalesce independent main runs.
+# Coalesce initial runs for each PR. Isolate manual reruns and main pushes.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 permissions:
   contents: read
