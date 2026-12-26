@@ -1,5 +1,9 @@
 # 发布session-peer
 
+## v1.8.0 准备
+
+[候选说明](docs/zh-CN/releases/v1.8.0.md)涵盖已配对接收端查询、消息和交接修复以及 CI 维护。在构建签名资产前确认受保护 main 的确切提交以及本地 macOS 验证结果。
+
 ## v1.7.3 准备
 
 [候选版本说明](docs/zh-CN/releases/v1.7.3.md)记录了 Control 可靠性和依赖更新、Python WebSocket 依赖的最低版本，以及 Control 的参考运行时。准备 PR 合并后，从通过验证的发布提交构建签名产物。

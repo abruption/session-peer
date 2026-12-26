@@ -1,5 +1,9 @@
 # session-peer 릴리스
 
+## v1.8.0 준비
+
+[후보 노트](docs/ko/releases/v1.8.0.md)는 페어링된 수신기 검색, 메시징과 인계 수정, CI 변경을 다룹니다. 서명된 자산을 빌드하기 전에 보호된 main의 정확한 커밋과 로컬 macOS 검사 결과를 확인합니다.
+
 ## v1.7.3 준비
 
 [후보 릴리스 노트](docs/ko/releases/v1.7.3.md)에 Control 안정성과 의존성 갱신, Python WebSocket 의존성의 최소 버전, Control 참조 런타임 변경을 정리했습니다. 준비 PR 병합 후 검증된 릴리스 커밋에서 서명된 아티팩트를 빌드합니다.
