@@ -38,6 +38,16 @@ Python 3.11, 3.13 and 3.14, and Control on the current Node 22, 24 and 26 versio
 and their supported minimums. The required `release gate` aggregates the
 remaining workflow jobs. Check the run for the exact commit before release.
 
+The first CI attempt for each pull request uses a group keyed by PR number.
+GitHub cancels other runs in that group when a new one enters it. Main pushes
+and reruns use run-ID groups, so rerunning an older commit does not compete
+with a new initial attempt. Multiple attempts of the same run share its
+run-ID group when rerun. GitHub does not guarantee dispatch order. If the
+current PR head's run is cancelled, rerun that exact commit and verify its
+`release gate` succeeded before merging. A cancelled run can report a failed
+`release gate` because its required jobs did not all succeed. Cancel an obsolete
+manual rerun explicitly if it is still consuming resources.
+
 ## Local macOS validation
 
 Run the macOS checks on Apple silicon before releasing, and run the affected

@@ -269,6 +269,19 @@ class ReleaseWorkflows(unittest.TestCase):
         self.assertIn("    name: release gate\n", text)
         self.assertIn("    if: ${{ always() }}\n", text)
 
+    def test_ci_coalesces_initial_pr_runs_and_isolates_reruns_and_main(self):
+        text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"^[ \t]*concurrency:", text, re.MULTILINE)), 1)
+        header = text.split("\njobs:\n", 1)[0]
+        block = re.search(r"^concurrency:\n((?:^  [^\n]+\n)+)", header, re.MULTILINE)
+        self.assertIsNotNone(block)
+        self.assertEqual(
+            block.group(1),
+            "  group: ci-${{ github.event_name == 'pull_request' && github.run_attempt == '1' "
+            "&& format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}\n"
+            "  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
