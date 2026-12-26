@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.8.0 preparation
+
+The [candidate notes](docs/releases/v1.8.0.md) cover paired-receiver discovery, messaging and handoff fixes, and CI maintenance. Verify the exact protected main commit and local macOS results before building signed assets.
+
 ## v1.7.3 preparation
 
 The [candidate notes](docs/releases/v1.7.3.md) cover Control reliability and dependency updates, the Python WebSocket dependency floor, and the Control reference runtime. Build signed artifacts from the verified release commit after the preparation PR is merged.
