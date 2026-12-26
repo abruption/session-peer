@@ -2729,6 +2729,29 @@ def generation_refused(reason: str, message: str, *, expected_generation=None) -
     return CcPeerError(message, details)
 
 
+def send_generation(args: argparse.Namespace) -> str | None:
+    """Reject malformed and paired-device inbox pins before preparing a send."""
+    expected = getattr(args, "target_generation", None)
+    validate_target_generation(expected)
+    if expected is not None and getattr(args, "device", None):
+        raise generation_refused("unsupported_target_generation",
+                                 "Paired devices use a separate generation contract")
+    return expected
+
+
+def resolve_claude_send_target(target: str, expected: str | None) -> dict:
+    try:
+        session = resolve_target(discover(include_unreachable=True), target)
+    except CcPeerError as exc:
+        if expected is not None:
+            raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
+                                     expected_generation=expected) from exc
+        raise
+    if expected is not None:
+        require_claude_generation(session, expected)
+    return session
+
+
 def process_generation(pid: int) -> str | None:
     """Use native creation evidence, never the second-resolution ps display."""
     if type(pid) is not int or pid <= 1:
@@ -5836,15 +5859,7 @@ class ClaudeAdapter(AgentAdapter):
     def submit(self, context: ExecutionContext, text: str) -> SubmissionResult:
         args = context.options
         expected = getattr(args, "target_generation", None)
-        try:
-            session = resolve_target(discover(include_unreachable=True), args.to)
-        except CcPeerError as exc:
-            if expected is not None:
-                raise generation_refused("stale_target", "Pinned target disappeared or became ambiguous; nothing sent",
-                                         expected_generation=expected) from exc
-            raise
-        if expected is not None:
-            require_claude_generation(session, expected)
+        session = resolve_claude_send_target(args.to, expected)
         revalidate_claude_selection(session)
         # SSH has already framed the sender's message. A receiver-side
         # environment must never supply a second, unrelated sender identity.
@@ -6609,6 +6624,10 @@ def render_listing(payload: dict, where: str, selected: str | None) -> str:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
+    if getattr(args, "paired", False):
+        optional_relay()
+        from session_peer_relay.paired_discovery import invoke
+        return invoke(args)
     source_limit = getattr(args, "codex_source_limit", None)
     if source_limit is not None:
         if type(source_limit) is not int or not 1 <= source_limit <= CODEX_SOURCE_MAX_ROWS:
@@ -9784,9 +9803,9 @@ _HANDOFF_MACH_CLOCK = None
 HANDOFF_UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
 
 
-def handoff_error(reason):
+def handoff_error(reason, *, message="Handoff operation refused"):
     # Private frames, tokens, digests, paths and exception text never escape.
-    return CcPeerError("Handoff operation refused", {"reason": reason, "retryAllowed": False})
+    return CcPeerError(message, {"reason": reason, "retryAllowed": False})
 
 
 def handoff_now_ns():
@@ -10724,6 +10743,17 @@ def handoff_public(epoch, record, active_clock=None):
             result["nextActions"].append("keep_waiting")
         if wait and wait["status"] == "pending":
             result["nextActions"].append("stop_waiting")
+    # Restored evidence cannot substantiate a previously satisfied ACK wait.
+    # Keep the terminal wait intact and refuse the unrepresentable v1 snapshot.
+    if (record.get("phase") == "quarantined" and submission == "unknown" and ack is None
+            and wait and wait.get("for") == "acknowledged" and wait.get("status") == "satisfied"
+            and "operationId" in wait and "deadlineAtUtcMs" in wait):
+        raise handoff_error(
+            "invalid_handoff",
+            message="Handoff operation refused. Restored history is quarantined. "
+                    "The recorded wait was satisfied, but its ACK evidence is unavailable. "
+                    "Reconcile the original request with the receiver. Do not resend or edit the ledger.",
+        )
     handoff_validate_public(result)
     return copy.deepcopy(result)
 
@@ -10981,11 +11011,9 @@ def handoff_binding(args, text):
     generation = None
     session = None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "claude":
-        session = resolve_target(discover(include_unreachable=True), args.to)
-        generation = claude_generation(session)
         requested = getattr(args, "target_generation", None)
-        if requested is not None:
-            require_claude_generation(session, requested)
+        session = resolve_claude_send_target(args.to, requested)
+        generation = requested if requested is not None else claude_generation(session)
     target = str(session["pid"]) if session else args.to
     home = str(codex_home(args)) if adapter.name == "codex" else None
     if not getattr(args, "host", None) and not getattr(args, "device", None) and adapter.name == "codex":
@@ -11138,7 +11166,13 @@ def cmd_handoff_send(args):
     total = getattr(args, "_handoff_fixed_total", None)
     total = handoff_now() + args.wait_timeout if total is None else total
     cutoff = total - 5
+    expected_generation = send_generation(args)
     address = parse_reply_address(args.to)
+    if expected_generation is not None:
+        target = address["target"] if address else args.to
+        if AGENTS.for_target(target).name != "claude":
+            raise generation_refused("unsupported_target_generation",
+                                     "This native transport cannot atomically bind an inbox incarnation; nothing sent")
     if args.host or address is not None and address["transport"] == "ssh":
         return cmd_handoff_remote_send(args, cutoff, total)
     if args.dry_run and (args.request_ack or args.observe_delivery or args.wait_for):
@@ -12458,10 +12492,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         return cmd_handoff_remote_native(args)
     if handoff_requested(args):
         return cmd_handoff_send(args)
-    expected_generation = getattr(args, "target_generation", None)
-    validate_target_generation(expected_generation)
-    if getattr(args, "device", None) and expected_generation is not None:
-        raise generation_refused("unsupported_target_generation", "Paired devices use a separate generation contract")
+    expected_generation = send_generation(args)
     if getattr(args, "device", None):
         return optional_relay().invoke_core(args)
     resolved_address = apply_reply_target(args)
@@ -13249,6 +13280,14 @@ class MessageArgumentParser(argparse.ArgumentParser):
         return super()._get_values(action, arg_strings)
 
 
+class DeviceStateAction(argparse.Action):
+    """Remember duplicate state selection for the opt-in aggregate only."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            namespace._multiple_device_states = True
+        setattr(namespace, self.dest, values)
+
+
 class HumanArgumentParser(MessageArgumentParser):
     def parse_known_args(self, args=None, namespace=None):
         values = list(sys.argv[1:] if args is None else args)
@@ -13343,6 +13382,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_common(listing)
     listing.add_argument("--agent", choices=AGENTS.names(), default=None,
                          help="filter by agent (default: all registered adapters)")
+    listing.add_argument("--paired", action="store_true",
+                         help="list only permitted sessions on paired devices in one explicit --device-state")
     listing.add_argument("--preset", action=PresetSingleUseAction, metavar="NAME", help="use one saved local or SSH route, not a saved receiver")
     home_help = ("select one Codex home on the destination (default: CODEX_HOME or ~/.codex); "
                  "set explicitly for Orca/multiple homes")
@@ -13521,7 +13562,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for sub in (listing, sending):
         sub.add_argument('--device', help='paired receiver fingerprint; exclusive with --host')
-        sub.add_argument('--device-state', help='local device state directory')
+        sub.add_argument('--device-state', action=DeviceStateAction, help='local device state directory')
         sub.add_argument('--device-route', choices=('auto', 'direct', 'relay'), default='auto')
         sub.add_argument('--relay-admission-file', help='private client admission credential file')
         sub.add_argument('--relay-login', action='store_true', help='use an explicitly saved device login for relay admission')
@@ -13660,6 +13701,20 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
+    if getattr(args, "paired", False):
+        if "--paired" not in raw_argv:
+            parser.error("spell out --paired to query paired devices")
+        if not args.device_state or getattr(args, "_multiple_device_states", False):
+            parser.error("--paired requires exactly one explicit --device-state")
+        if args.relay_admission_file is not None and (not args.relay_admission_file or args.device_route == "direct"):
+            parser.error("--paired requires a nonempty admission path and a relay-capable route")
+        if preset_explicit_options(parser) & {
+                "--device", "--host", "--preset", "--all", "--codex-home", "--codex-bin",
+                "--codex-source-limit", "--antigravity-home", "--with-target-generation",
+                "--ssh-opt", "--ssh-config", "--trust-ssh-config", "--ssh-identity",
+                "--require-ssh-host-key", "--relay-login"}:
+            parser.error("--paired conflicts with local, SSH, single-device and login options")
+        args.no_update_notice = True
     if getattr(args, "preset", None) is not None:
         args._preset_explicit_options = sorted(preset_explicit_options(parser))
     output_format = getattr(args, "output_format", None)

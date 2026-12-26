@@ -117,6 +117,12 @@ operations. The blind relay cannot decrypt application messages. Follow the
 [paired-device setup and operations guide](paired-devices.md) before exposing
 an endpoint. The beta does not provide NAT traversal or a hosted public service.
 
+Run `list --paired` to query only paired receivers in one existing private state directory. This explicitly contacts multiple devices. Local sessions are excluded. Use `list --device` for one receiver. Plain `list` and `--all` keep their existing scope.
+
+```sh
+session-peer list --paired --device-state /private/client-state --device-route direct --json
+```
+
 Direct requires a reachable private TCP port. Abruption retired its hosted Relay on 2026-11-27. The optional self-hosted Relay remains available. [Retirement notice](https://github.com/abruption/session-peer/issues/413)
 
 Antigravity requires an explicitly started bridge inside the existing TUI; see
@@ -159,6 +165,8 @@ does not include process creation values, paths, user names or host names:
 precondition. Neither result includes `lastSeenTarget` or authorizes a retry.
 The source-streamed restart regression uses an owned protocol inbox and a local
 SSH stand-in; it is not evidence of a physical remote host or native agent test.
+
+For handoff sends, an invalid or unsupported `--target-generation` is rejected before preparing an intent or contacting a remote target. Paired devices have a separate identity contract.
 
 Codex queue targets, Antigravity bridges and paired devices do **not** acquire
 this inbox-incarnation guarantee: they report an unsupported generation, and a

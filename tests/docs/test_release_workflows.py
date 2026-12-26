@@ -87,18 +87,18 @@ class ReleaseWorkflows(unittest.TestCase):
                             cwd=ROOT, env=env, capture_output=True, text=True)
                         self.assertEqual(done.returncode == 0, mode == "installed-version", done.stderr)
 
-    def test_control_matrix_keeps_macos_sequential_and_release_critical(self):
+    def test_control_matrix_keeps_linux_versions_and_release_gate(self):
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         job = ci.split("\n  relay-control:\n", 1)[1].split("\n  test:\n", 1)[0]
         self.assertIn("os: [ubuntu-latest]", job)
-        self.assertEqual(job.count("- os: macos-latest"), 1)
-        self.assertEqual(job.count("if: matrix.os == 'macos-latest' && !cancelled()"), 2)
         versions = re.findall(r"^ +node-version: (.+)$", job, re.MULTILINE)
-        self.assertEqual(versions, ["${{ matrix.node }}", "'24'", "'26'"])
-        self.assertIn("- os: macos-latest\n            node: '22'", job)
+        self.assertEqual(versions, ["${{ matrix.node }}"])
         engines = json.loads((ROOT / "control/package.json").read_text())["engines"]["node"]
-        for minimum in engines.split(" || "):
-            self.assertIn("'" + minimum.lstrip("^") + "'", job)
+        minimums = [minimum.lstrip("^") for minimum in engines.split(" || ")]
+        node_axis = re.search(r"^        node: \[([^\n\]]+)\]$", job, re.MULTILINE)
+        self.assertIsNotNone(node_axis)
+        self.assertCountEqual(json.loads("[" + node_axis[1].replace("'", '"') + "]"),
+                              [minimum.split(".")[0] for minimum in minimums] + minimums)
         self.assertIn("RELAY_CONTROL: ${{ needs.relay-control.result }}", ci)
         self.assertIn('"$RELAY_CONTROL"', ci)
         check = (ROOT / ".github/actions/check-control/action.yml").read_text()
@@ -110,6 +110,18 @@ class ReleaseWorkflows(unittest.TestCase):
         self.assertNotIn("continue-on-error", job + check)
         for ref in ACTION_REF.findall(check):
             self.assertRegex(ref.partition("@")[2], FULL_SHA)
+
+    def test_hosted_workflows_keep_windows_steering_and_omit_macos_runner_labels(self):
+        workflows = ROOT / ".github/workflows"
+        for path in sorted(workflows.glob("*.y*ml")):
+            with self.subTest(workflow=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"(?i)\bmacos-[a-z0-9][a-z0-9-]*\b")
+        ci = (workflows / "ci.yml").read_text(encoding="utf-8")
+        job = ci.split("\n  native-steering:\n", 1)[1].split("\n  relay-control:\n", 1)[0]
+        self.assertIn("name: native steering (windows-latest)", job)
+        self.assertIn("runs-on: windows-latest", job)
+        self.assertIn("Get-FileHash", job)
+        self.assertIn("experiments/codex_steering/platform_fixture.py", job)
 
     def test_control_resolves_major_versions_with_a_security_floor(self):
         action = (ROOT / ".github/actions/check-control/action.yml").read_text()

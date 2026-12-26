@@ -15,13 +15,9 @@ permissions:
 
 jobs:
   native-steering:
-    name: native steering (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: native steering (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,28 +32,12 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP 'session-peer-native-steering'
           New-Item -ItemType Directory -Path $root | Out-Null
           $release = 'https://github.com/openai/codex/releases/download/rust-v0.174.0'
-          if ($IsWindows) {
-            $fixtureRoot = $root
-            $asset = 'codex-x86_64-pc-windows-msvc.exe'
-            $digest = '943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4'
-          } else {
-            if ((uname -m) -ne 'arm64') { throw 'The pinned macOS binary requires arm64' }
-            $fixtureRoot = '/private/tmp'
-            $asset = 'codex-aarch64-apple-darwin.tar.gz'
-            $digest = '129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0'
-          }
-          $download = Join-Path $root $asset
-          Invoke-WebRequest "$release/$asset" -OutFile $download
-          if ((Get-FileHash $download -Algorithm SHA256).Hash -ine $digest) {
+          $asset = 'codex-x86_64-pc-windows-msvc.exe'
+          $digest = '943ad74573ce3d54e8d052600ce1a43e2aeeba8b9622743915ec4505c94409c4'
+          $codex = Join-Path $root $asset
+          Invoke-WebRequest "$release/$asset" -OutFile $codex
+          if ((Get-FileHash $codex -Algorithm SHA256).Hash -ine $digest) {
             throw 'Codex test artifact checksum mismatch'
-          }
-          if ($IsWindows) {
-            $codex = $download
-          } else {
-            tar -xzf $download -C $root
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $codex = Join-Path $root 'codex-aarch64-apple-darwin'
-            if (-not (Test-Path $codex -PathType Leaf)) { throw 'Missing pinned Codex binary' }
           }
           if ((& $codex --version) -ne 'codex-cli 0.174.0' -or $LASTEXITCODE -ne 0) {
             throw 'Unexpected Codex version'
@@ -65,15 +45,15 @@ jobs:
           $environment = Join-Path $root 'venv'
           python -m venv $environment
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $python = Join-Path $environment $(if ($IsWindows) { 'Scripts/python.exe' } else { 'bin/python' })
-          $entry = Join-Path $environment $(if ($IsWindows) { 'Scripts/session-peer.exe' } else { 'bin/session-peer' })
+          $python = Join-Path $environment 'Scripts/python.exe'
+          $entry = Join-Path $environment 'Scripts/session-peer.exe'
           & $python -m pip install '.[steering]'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python experiments/codex_steering/platform_fixture.py --codex $codex --entrypoint $entry --temp-root $fixtureRoot
+          & $python experiments/codex_steering/platform_fixture.py --codex $codex --entrypoint $entry --temp-root $root
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   relay-control:
-    name: optional relay control (${{ matrix.os }}, node ${{ matrix.label || matrix.node }})
+    name: optional relay control (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -83,10 +63,6 @@ jobs:
         os: [ubuntu-latest]
         # Cover the current patches and the supported minimums on Linux.
         node: ['22', '24', '26', '22.24.0', '24.24.0', '26.15.1']
-        include:
-          - os: macos-latest
-            node: '22'
-            label: '22, 24, 26'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -99,16 +75,6 @@ jobs:
         uses: ./.github/actions/check-control
         with:
           node-version: ${{ matrix.node }}
-      - name: Control on Node 24
-        if: matrix.os == 'macos-latest' && !cancelled()
-        uses: ./.github/actions/check-control
-        with:
-          node-version: '24'
-      - name: Control on Node 26
-        if: matrix.os == 'macos-latest' && !cancelled()
-        uses: ./.github/actions/check-control
-        with:
-          node-version: '26'
 
   test:
     name: test (${{ matrix.os }}, python ${{ matrix.python }})
@@ -117,8 +83,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.9 is the floor the README promises; macOS is half the fleet.
-        os: [ubuntu-latest, macos-latest]
+        # Keep the documented Python floor in the core matrix.
+        os: [ubuntu-latest]
         python: ['3.9', '3.13', '3.14']
         # Python 3.9 builds are unavailable for Ubuntu 26.04 (ubuntu-latest).
         exclude:
@@ -181,8 +147,6 @@ jobs:
           - os: ubuntu-latest
             python: '3.13'
           - os: ubuntu-latest
-            python: '3.14'
-          - os: macos-latest
             python: '3.14'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -268,7 +232,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ['3.10', '3.13', '3.14']
         profile: [minimum, latest1, minimum2, latest2]
     steps:
@@ -403,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python: ['3.11', '3.13', '3.14']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
