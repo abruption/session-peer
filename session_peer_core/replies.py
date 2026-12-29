@@ -72,19 +72,48 @@ def _tailnet_nodes(status: dict) -> list[dict]:
     return nodes
 
 
+def _node_dns_name(node: dict) -> str:
+    value = node.get("DNSName")
+    if not isinstance(value, str):
+        return ""
+    value = value.removesuffix(".")
+    if len(value) > 253 or not all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in value.split(".")):
+        return ""
+    return value
+
+
 def _node_names(node: dict) -> set[str]:
+    import ipaddress
     names = set()
-    dns_name = str(node.get("DNSName") or "").rstrip(".").lower()
-    hostname = str(node.get("HostName") or "").rstrip(".").lower()
+    dns_name = _node_dns_name(node).lower()
     if dns_name:
         names.add(dns_name)
         names.add(dns_name.split(".", 1)[0])
-    if hostname:
-        names.add(hostname)
     addresses = node.get("TailscaleIPs")
     if isinstance(addresses, list):
-        names.update(str(address).lower() for address in addresses)
+        for address in addresses:
+            if isinstance(address, str) and "%" not in address:
+                with contextlib.suppress(ValueError):
+                    names.add(str(ipaddress.ip_address(address)))
     return names
+
+
+def _ssh_host_lookup_name(host: str) -> str:
+    import ipaddress
+    value = host.strip("[]").rstrip(".").lower()
+    if "%" not in value:
+        with contextlib.suppress(ValueError):
+            return str(ipaddress.ip_address(value))
+    return value
+
+
+def _tailnet_matches(host: str, status: dict) -> list[dict]:
+    if not _magicdns_enabled(status):
+        return []
+    lookup = _ssh_host_lookup_name(host)
+    return [node for node in _tailnet_nodes(status) if lookup in _node_names(node)]
 
 
 def resolve_ssh_destination(destination: str, status: dict | None = None) -> str:
@@ -99,12 +128,8 @@ def resolve_ssh_destination(destination: str, status: dict | None = None) -> str
     user, separator, host = destination.rpartition("@")
     if not separator:
         user, host = "", destination
-    lookup = host.strip("[]").rstrip(".").lower()
     status = tailscale_status() if status is None else status
-    if not status or not _magicdns_enabled(status):
-        return destination
-
-    matches = [node for node in _tailnet_nodes(status) if lookup in _node_names(node)]
+    matches = _tailnet_matches(host, status or {})
     if not matches:
         return destination
     unique = {str(node.get("ID") or node.get("PublicKey") or id(node)): node for node in matches}
@@ -113,7 +138,7 @@ def resolve_ssh_destination(destination: str, status: dict | None = None) -> str
             f"Tailscale destination {host!r} is ambiguous; use its full MagicDNS name"
         )
     node = next(iter(unique.values()))
-    dns_name = str(node.get("DNSName") or "").rstrip(".")
+    dns_name = _node_dns_name(node)
     if not dns_name:
         return destination
     if node.get("Online") is False:
@@ -128,7 +153,7 @@ def is_self_ssh_destination(destination: str, status: dict | None = None) -> boo
         user, host = "", destination
     if user and user != getpass.getuser():
         return False
-    lookup = host.strip("[]").rstrip(".").lower()
+    lookup = _ssh_host_lookup_name(host)
     local_names = {
         "localhost", "127.0.0.1", "::1",
         socket.gethostname().rstrip(".").lower(),
@@ -151,7 +176,7 @@ def detect_reply_host() -> str | None:
     if status:
         own = status.get("Self")
         if isinstance(own, dict):
-            dns_name = str(own.get("DNSName") or "").rstrip(".")
+            dns_name = _node_dns_name(own)
             if dns_name and _magicdns_enabled(status):
                 return dns_name
             addresses = own.get("TailscaleIPs")
@@ -256,7 +281,9 @@ def sender_identity(explicit_host: str | None) -> dict | None:
     if identity is None:
         return None
     configured_host = configured_reply_host(explicit_host)
-    host = resolve_ssh_destination(configured_host) if configured_host else detect_reply_host()
+    if configured_host:
+        check_ssh_argument(configured_host, "--host")
+    host = configured_host or detect_reply_host()
     if host and "@" not in host:
         host = f"{getpass.getuser()}@{host}"
     return {**identity, "host": host}

@@ -308,18 +308,51 @@ class HandoffCodex(unittest.TestCase):
         self.assertEqual(code, 1, result)
         self.assertEqual(result["handoff"]["submission"]["status"], "unknown")
 
+    def invoke_at_queue_deadline(self, receipt):
+        # Exercise timeout at the actual queue boundary, after the owned fixture
+        # has entered its stall. Preflight work has a separate real-time budget.
+        marker = self.root / "queue-ready"
+        self.make_queue(
+            "with open(" + repr(str(marker)) + ", 'w') as f: f.write('ready')\n"
+            "time.sleep(10)",
+            receipt=receipt,
+        )
+        original = peer.handoff_stream_child
+        queue_results = []
+        def controlled(argv, source_bytes, cutoff, total, clock, **kwargs):
+            if argv[1:2] != ["queue"]:
+                return original(argv, source_bytes, cutoff, total, clock, **kwargs)
+            deadline_seen = []
+            def queue_clock():
+                now = clock()
+                if marker.is_file():
+                    if not deadline_seen:
+                        deadline_seen.append(time.monotonic())
+                    return max(now, cutoff)
+                return now
+            done = original(argv, source_bytes, cutoff, total, queue_clock, **kwargs)
+            self.assertTrue(deadline_seen)
+            queue_results.append((done, time.monotonic() - deadline_seen[0]))
+            return done
+        with mock.patch.object(peer, "handoff_stream_child", side_effect=controlled):
+            code, result = self.invoke(["--request-ack", "--wait-timeout=30"])
+        self.assertTrue(marker.is_file(), result)
+        self.assertEqual(len(queue_results), 1, result)
+        done, elapsed = queue_results[0]
+        self.assertTrue(done.spawned)
+        self.assertEqual(done.reason, "process_deadline")
+        self.assertFalse(done.cleanup_failed)
+        self.assertLess(elapsed, 3)
+        return code, result
+
     def test_complete_receipt_timeout_retains_known_submission(self):
-        self.make_queue("time.sleep(3)")
-        started = peer.handoff_now()
-        code, result = self.invoke(["--request-ack", "--wait-timeout=6"])
-        self.assertLess(peer.handoff_now() - started, 3)
+        code, result = self.invoke_at_queue_deadline(receipt=True)
         self.assertEqual(code, 0, result)
         self.assertTrue(result["submitted"])
         self.assertEqual(result["queueId"], "owned-queue-01")
 
     def test_timeout_without_receipt_remains_unknown(self):
-        self.make_queue("time.sleep(3)", receipt=False)
-        code, result = self.invoke(["--request-ack", "--wait-timeout=6"])
+        code, result = self.invoke_at_queue_deadline(receipt=False)
         self.assertEqual(code, 1, result)
         self.assertEqual(result["handoff"]["submission"]["status"], "unknown")
 

@@ -415,7 +415,11 @@ session-peer send --to 'session-peer://v1/reply?agent=claude&session=api-worker&
 
 人类可读的输出会在 stderr 上获得相同的简短提示。当客户端为最新版本、缓存不可用或过期、主机离线或禁用了通知时，该字段会被省略，因此仅凭缺少该字段并不能证明客户端为最新版本。对于多主机命令，这一事实仍局限于单个调用的 CLI，并会被复制到每个结果对象中；目的地的 `remoteVersion` 字段保留各自独立的含义。远程子进程不会执行自己的刷新。
 
-当本地 `tailscale status --json` 通过设备主机名、短 MagicDNS 名称、完整 MagicDNS 名称或 Tailscale IP 识别 `--host` 时，session-peer 会验证并将当前的 MagicDNS FQDN 报告为 `host`。SSH 仍接收提供的值作为其目标别名（不同时单独报告为 `sshHost`），同时 `HostName` 覆盖将连接路由到该 FQDN，而 `HostKeyAlias` 保留现有的主机密钥查找。这保留了匹配的 `Host`、`User`、`Port` 和 `IdentityFile` 设置。被报告为离线的已知节点将在发起 SSH 之前失败。未包含在 tailnet 映射中的主机仍为普通 SSH 目的地。
+启用 MagicDNS 时，session-peer 将 `tailscale status --json` 中的短 DNS 名称、完整 DNS 名称和已分配的 Tailscale IP 用作路由提示。设备自行报告的名称不参与目的地选择。显式 SSH 选项优先。匹配映射时，session-peer 会在自动路由前用 `ssh -G` 检查实际生效的 OpenSSH 配置。等价的 IPv6 地址使用相同的查询值。当 `HostName` 指向其他目的地，或已显式指定或配置代理路径时，保留原始 SSH 目的地，并保留已配置的 `HostKeyAlias`。
+
+配置检查有时间限制。检查失败时，普通命令保留指定的 SSH 目的地和选项。当自动路由需要这项检查时，限时交接要求检查成功。
+
+自动路由时，`host` 显示当前 MagicDNS FQDN。SSH 接收原始别名，若该别名与 FQDN 不同，则会单独显示为 `sshHost`。所选对等节点离线或名称有歧义时会在连接前停止。包括 `none` 在内的显式 `ProxyJump` 设置会保留原始 SSH 别名。显式回复主机名会保持原样，省略登录用户时使用本地用户名。
 
 主机身份不提供登录账户：`known_hosts`、Tailscale 对等节点和 MagicDNS 名称标识的是机器，而不是其操作系统用户。请将账户指定为 `--host USER@HOST`，或为原始别名进行配置：
 
@@ -725,7 +729,7 @@ session-peer 在拥有该收件箱的机器上发起连接。对于 SSH 发送�
 
 - **发送者身份是尽力而为的。** 当在可检测到的 Claude 或 Codex 会话中运行时，session-peer 会添加带有代理修饰的文本 `From:` 头。在该上下文之外，它可能会省略该头。这并非经过身份验证的身份协议；环境变量和会话注册表只是本地提示。
 - **通告的回复需要一条可用的返回路径。** 当能够确定代理发送者和回复主机时，`Reply-To` 和兼容性的 `Reply:` 行会描述一条返回路由。正向 SSH 成功并不能证明反向 SSH 访问可行；请使用可选的 doctor 检查。该地址不授予任何访问权限，且 session-peer 不会关联或等待回复。
-- **Tailscale 状态是本地路由提示。** 已知的在线对等节点通过其当前的 MagicDNS 名称进行寻址，已知的离线对等节点在发起 SSH 之前会被拒绝。未知的目的地仍然作为普通 SSH 处理；session-peer 并不声称每个 SSH 主机都属于 tailnet。
+- **Tailscale 状态是本地路由提示。** SSH 选项和配置中指定的目的地优先。仅自动路由会使用映射中的在线状态和名称匹配检查。
 - **无法跨跳板机（bastion）进行发现。** `--host` 是单次 SSH 跳跃；请通过 SSH 配置的 `ProxyJump` 自行进行链式跳转。
 - **目标端用户和执行权限至关重要。** Claude 收件箱和 Codex 状态/队列归目标账户所有。请使用正确的账户和主目录。`known_hosts` 条目不存储该账户。调用者的沙盒可能仍会拒绝访问；session-peer 不会绕过任何一个代理的权限或配额。
 - **`--host` 和 `--ssh-opt` 授予的是 SSH 访问权，而不仅是消息传送权。** 目标必须是没有空白或 shell 语法的单个主机别名或地址。在包括配置查询的任何 `ssh` 调用之前，都会检查选项允许列表。允许的标志为 `-4`、`-6`、`-p`、`-l`、`-i`、`-J`（值可分开或连接），以及 `-oKEY=value` 或 `-o` 后跟 `KEY=value`。允许的键为 Port、User、IdentityFile、HostName、HostKeyAlias、ConnectTimeout、BatchMode、ServerAliveInterval、ServerAliveCountMax、StrictHostKeyChecking、ProxyJump 和 IdentitiesOnly。其他选项，包括替代配置文件、控制套接字、provider 和命令 hook，均被拒绝。现有用户和系统 SSH 配置仍被视为可信，其本身可能执行命令；此过滤器并非这些配置的沙箱。消息正文和会话名称均经过 shell 引用处理。 显式 `StrictHostKeyChecking` 仅允许 `yes`、`ask` 或 `accept-new`，拒绝 `no` 和 `off`。也不允许更改 `UserKnownHostsFile` 输出路径。更严格的语法拒绝 SSH URI 跳转目标、含加号的用户名及空格分隔的选项赋值；请使用主机形式的跳转目标和等号赋值。

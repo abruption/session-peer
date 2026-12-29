@@ -54,31 +54,41 @@ def validate_ssh_identity_options(args) -> None:
                           {"reason": "unsupported_ssh_identity", "retryAllowed": False})
 
 
+def _ssh_configuration_fields(host, ssh_opts, handoff_budget):
+    completed = (ssh_handoff_configuration(host, ssh_opts, handoff_budget)
+                 if handoff_budget is not None else subprocess.run(
+                     trusted_ssh_command(ssh_opts, host, prefix=("-G",)), capture_output=True, timeout=DETECT_TIMEOUT))
+    output = completed.stdout
+    if isinstance(output, bytes):
+        if len(output) > 1024 * 1024:
+            raise ValueError("config budget")
+        output = output.decode("utf-8", errors="strict")
+    # The bounded owned helper reserves the leader until group cleanup and
+    # may return its own SIGKILL after full pipe EOF. Configuration metadata
+    # is accepted only through that helper's no-error/full-output guard;
+    # the actual connection callback still supplies all host-key evidence.
+    kill_signal = getattr(signal, "SIGKILL", None)
+    valid_code = (completed.returncode == 0 or
+                  (handoff_budget is not None and kill_signal is not None
+                   and completed.returncode == -kill_signal))
+    if not isinstance(output, str) or len(output.encode("utf-8")) > 1024 * 1024 or not valid_code:
+        raise ValueError("config unavailable")
+    values = {}
+    for line in output.splitlines():
+        key, sep, value = line.partition(" ")
+        if sep and key.lower() in ("hostname", "port", "hostkeyalias", "knownhostscommand",
+                                   "proxyjump", "proxycommand"):
+            if key.lower() in values:
+                raise ValueError("duplicate configuration field")
+            values[key.lower()] = value.strip()
+    return values
+
+
 def ssh_identity_configuration(host: str, ssh_opts: list[str], *, handoff_budget=None) -> dict:
     check_ssh_argument(host, "--host")
     check_ssh_options(ssh_opts)
     try:
-        completed = (ssh_handoff_configuration(host, ssh_opts, handoff_budget)
-                     if handoff_budget is not None else subprocess.run(
-                         trusted_ssh_command(ssh_opts, host, prefix=("-G",)), capture_output=True, timeout=DETECT_TIMEOUT))
-        output = completed.stdout
-        if isinstance(output, bytes):
-            if len(output) > 1024 * 1024:
-                raise ValueError("config budget")
-            output = output.decode("utf-8", errors="strict")
-        # The bounded owned helper reserves the leader until group cleanup and
-        # may return its own SIGKILL after full pipe EOF. Configuration metadata
-        # is accepted only through that helper's no-error/full-output guard;
-        # the actual connection callback still supplies all host-key evidence.
-        valid_code = (completed.returncode in (0, -signal.SIGKILL)
-                      if handoff_budget is not None else completed.returncode == 0)
-        if not isinstance(output, str) or len(output.encode("utf-8")) > 1024 * 1024 or not valid_code:
-            raise ValueError("config unavailable")
-        values = {}
-        for line in output.splitlines():
-            key, sep, value = line.partition(" ")
-            if sep and key.lower() in ("hostname", "port", "hostkeyalias", "knownhostscommand"):
-                values[key.lower()] = value.strip()
+        values = _ssh_configuration_fields(host, ssh_opts, handoff_budget)
         if values.get("knownhostscommand", "none").lower() != "none":
             raise CcPeerError("User-owned KnownHostsCommand cannot be replaced in identity mode",
                               {"reason": "unsupported_ssh_identity_config", "retryAllowed": False})

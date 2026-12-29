@@ -238,7 +238,7 @@ def display_host(ssh_host: str, canonical_host: str) -> str:
     return f"{canonical_host} (via SSH {ssh_host})"
 
 
-def tailscale_ssh_options(ssh_host: str, canonical_host: str) -> list[str]:
+def tailscale_ssh_options(ssh_host: str, canonical_host: str, *, preserve_alias: bool = True) -> list[str]:
     """Route an SSH alias to its verified MagicDNS name without losing config.
 
     Keeping ssh_host as the command destination preserves matching `Host` and
@@ -251,7 +251,7 @@ def tailscale_ssh_options(ssh_host: str, canonical_host: str) -> list[str]:
     _, _, magicdns_name = canonical_host.rpartition("@")
     original_name = (original_name or ssh_host).strip("[]")
     magicdns_name = (magicdns_name or canonical_host).strip("[]")
-    return [
-        "-o", f"HostName={magicdns_name}",
-        "-o", f"HostKeyAlias={original_name}",
-    ]
+    options = ["-o", f"HostName={magicdns_name}"]
+    if preserve_alias:
+        options.extend(["-o", f"HostKeyAlias={original_name}"])
+    return options

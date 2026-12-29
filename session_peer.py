@@ -2943,19 +2943,48 @@ def _tailnet_nodes(status: dict) -> list[dict]:
     return nodes
 
 
+def _node_dns_name(node: dict) -> str:
+    value = node.get("DNSName")
+    if not isinstance(value, str):
+        return ""
+    value = value.removesuffix(".")
+    if len(value) > 253 or not all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in value.split(".")):
+        return ""
+    return value
+
+
 def _node_names(node: dict) -> set[str]:
+    import ipaddress
     names = set()
-    dns_name = str(node.get("DNSName") or "").rstrip(".").lower()
-    hostname = str(node.get("HostName") or "").rstrip(".").lower()
+    dns_name = _node_dns_name(node).lower()
     if dns_name:
         names.add(dns_name)
         names.add(dns_name.split(".", 1)[0])
-    if hostname:
-        names.add(hostname)
     addresses = node.get("TailscaleIPs")
     if isinstance(addresses, list):
-        names.update(str(address).lower() for address in addresses)
+        for address in addresses:
+            if isinstance(address, str) and "%" not in address:
+                with contextlib.suppress(ValueError):
+                    names.add(str(ipaddress.ip_address(address)))
     return names
+
+
+def _ssh_host_lookup_name(host: str) -> str:
+    import ipaddress
+    value = host.strip("[]").rstrip(".").lower()
+    if "%" not in value:
+        with contextlib.suppress(ValueError):
+            return str(ipaddress.ip_address(value))
+    return value
+
+
+def _tailnet_matches(host: str, status: dict) -> list[dict]:
+    if not _magicdns_enabled(status):
+        return []
+    lookup = _ssh_host_lookup_name(host)
+    return [node for node in _tailnet_nodes(status) if lookup in _node_names(node)]
 
 
 def resolve_ssh_destination(destination: str, status: dict | None = None) -> str:
@@ -2970,12 +2999,8 @@ def resolve_ssh_destination(destination: str, status: dict | None = None) -> str
     user, separator, host = destination.rpartition("@")
     if not separator:
         user, host = "", destination
-    lookup = host.strip("[]").rstrip(".").lower()
     status = tailscale_status() if status is None else status
-    if not status or not _magicdns_enabled(status):
-        return destination
-
-    matches = [node for node in _tailnet_nodes(status) if lookup in _node_names(node)]
+    matches = _tailnet_matches(host, status or {})
     if not matches:
         return destination
     unique = {str(node.get("ID") or node.get("PublicKey") or id(node)): node for node in matches}
@@ -2984,7 +3009,7 @@ def resolve_ssh_destination(destination: str, status: dict | None = None) -> str
             f"Tailscale destination {host!r} is ambiguous; use its full MagicDNS name"
         )
     node = next(iter(unique.values()))
-    dns_name = str(node.get("DNSName") or "").rstrip(".")
+    dns_name = _node_dns_name(node)
     if not dns_name:
         return destination
     if node.get("Online") is False:
@@ -2999,7 +3024,7 @@ def is_self_ssh_destination(destination: str, status: dict | None = None) -> boo
         user, host = "", destination
     if user and user != getpass.getuser():
         return False
-    lookup = host.strip("[]").rstrip(".").lower()
+    lookup = _ssh_host_lookup_name(host)
     local_names = {
         "localhost", "127.0.0.1", "::1",
         socket.gethostname().rstrip(".").lower(),
@@ -3022,7 +3047,7 @@ def detect_reply_host() -> str | None:
     if status:
         own = status.get("Self")
         if isinstance(own, dict):
-            dns_name = str(own.get("DNSName") or "").rstrip(".")
+            dns_name = _node_dns_name(own)
             if dns_name and _magicdns_enabled(status):
                 return dns_name
             addresses = own.get("TailscaleIPs")
@@ -3127,7 +3152,9 @@ def sender_identity(explicit_host: str | None) -> dict | None:
     if identity is None:
         return None
     configured_host = configured_reply_host(explicit_host)
-    host = resolve_ssh_destination(configured_host) if configured_host else detect_reply_host()
+    if configured_host:
+        check_ssh_argument(configured_host, "--host")
+    host = configured_host or detect_reply_host()
     if host and "@" not in host:
         host = f"{getpass.getuser()}@{host}"
     return {**identity, "host": host}
@@ -3827,7 +3854,9 @@ def check_ssh_argument(value: str, flag: str) -> None:
         raise CcPeerError("--host must be one [USER@]HOST without whitespace or shell syntax")
 
 
-def check_ssh_options(options: list[str]) -> None:
+def check_ssh_options(options: list[str]) -> set[str]:
+    """Validate the option vector and report the explicitly selected settings."""
+    supplied = set()
     index = 0
     while index < len(options):
         token = options[index]
@@ -3855,6 +3884,7 @@ def check_ssh_options(options: list[str]) -> None:
                 raise CcPeerError("unsupported --ssh-opt setting; use an allowed KEY=value")
         else:
             key = {"-p": "port", "-l": "user", "-i": "identityfile", "-J": "proxyjump"}[flag]
+        supplied.add(key)
         if key in ("hostname", "hostkeyalias", "user"):
             check_ssh_argument(value, "--host")
         if key == "proxyjump":
@@ -3868,6 +3898,40 @@ def check_ssh_options(options: list[str]) -> None:
             raise CcPeerError("invalid boolean --ssh-opt value")
         if key == "stricthostkeychecking" and value.lower() not in ("yes", "ask", "accept-new"):
             raise CcPeerError("invalid StrictHostKeyChecking value")
+    return supplied
+
+
+def ssh_destination_options(destination: str, options: list[str], status: dict | None, *, handoff_budget=None):
+    """Use MagicDNS hints only when OpenSSH has no other destination selected."""
+    check_ssh_argument(destination, "--host")
+    supplied = check_ssh_options(options)
+    if supplied & {"hostname", "proxyjump"}:
+        return destination, list(options)
+    if status is None:
+        status = tailscale_status() or {}
+    host = destination.rpartition("@")[2]
+    if _tailnet_matches(host, status):
+        # Use the original alias, user options and selected configuration before
+        # applying any map-based override or rejecting an offline/ambiguous name.
+        try:
+            fields = _ssh_configuration_fields(destination, options, handoff_budget)
+            if not fields.get("hostname"):
+                raise ValueError("missing hostname")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            if handoff_budget is not None:
+                raise CcPeerError("Cannot inspect SSH handoff destination",
+                                  {"reason": "ssh_handoff_config_unavailable", "retryAllowed": False,
+                                   "spawned": False}) from None
+            return destination, list(options)
+        if (_ssh_host_lookup_name(fields["hostname"]) != _ssh_host_lookup_name(host)
+                or any(fields.get(key, "").lower() not in ("", "none")
+                       for key in ("proxyjump", "proxycommand"))):
+            return destination, list(options)
+        if "hostkeyalias" in fields:
+            supplied.add("hostkeyalias")
+    canonical = resolve_ssh_destination(destination, status)
+    generated = tailscale_ssh_options(destination, canonical, preserve_alias="hostkeyalias" not in supplied)
+    return canonical, options + generated
 
 
 SSH_METADATA_FIELDS = ("sshUser", "sshUserSource", "sshIdentity")
@@ -4722,31 +4786,41 @@ def validate_ssh_identity_options(args) -> None:
                           {"reason": "unsupported_ssh_identity", "retryAllowed": False})
 
 
+def _ssh_configuration_fields(host, ssh_opts, handoff_budget):
+    completed = (ssh_handoff_configuration(host, ssh_opts, handoff_budget)
+                 if handoff_budget is not None else subprocess.run(
+                     trusted_ssh_command(ssh_opts, host, prefix=("-G",)), capture_output=True, timeout=DETECT_TIMEOUT))
+    output = completed.stdout
+    if isinstance(output, bytes):
+        if len(output) > 1024 * 1024:
+            raise ValueError("config budget")
+        output = output.decode("utf-8", errors="strict")
+    # The bounded owned helper reserves the leader until group cleanup and
+    # may return its own SIGKILL after full pipe EOF. Configuration metadata
+    # is accepted only through that helper's no-error/full-output guard;
+    # the actual connection callback still supplies all host-key evidence.
+    kill_signal = getattr(signal, "SIGKILL", None)
+    valid_code = (completed.returncode == 0 or
+                  (handoff_budget is not None and kill_signal is not None
+                   and completed.returncode == -kill_signal))
+    if not isinstance(output, str) or len(output.encode("utf-8")) > 1024 * 1024 or not valid_code:
+        raise ValueError("config unavailable")
+    values = {}
+    for line in output.splitlines():
+        key, sep, value = line.partition(" ")
+        if sep and key.lower() in ("hostname", "port", "hostkeyalias", "knownhostscommand",
+                                   "proxyjump", "proxycommand"):
+            if key.lower() in values:
+                raise ValueError("duplicate configuration field")
+            values[key.lower()] = value.strip()
+    return values
+
+
 def ssh_identity_configuration(host: str, ssh_opts: list[str], *, handoff_budget=None) -> dict:
     check_ssh_argument(host, "--host")
     check_ssh_options(ssh_opts)
     try:
-        completed = (ssh_handoff_configuration(host, ssh_opts, handoff_budget)
-                     if handoff_budget is not None else subprocess.run(
-                         trusted_ssh_command(ssh_opts, host, prefix=("-G",)), capture_output=True, timeout=DETECT_TIMEOUT))
-        output = completed.stdout
-        if isinstance(output, bytes):
-            if len(output) > 1024 * 1024:
-                raise ValueError("config budget")
-            output = output.decode("utf-8", errors="strict")
-        # The bounded owned helper reserves the leader until group cleanup and
-        # may return its own SIGKILL after full pipe EOF. Configuration metadata
-        # is accepted only through that helper's no-error/full-output guard;
-        # the actual connection callback still supplies all host-key evidence.
-        valid_code = (completed.returncode in (0, -signal.SIGKILL)
-                      if handoff_budget is not None else completed.returncode == 0)
-        if not isinstance(output, str) or len(output.encode("utf-8")) > 1024 * 1024 or not valid_code:
-            raise ValueError("config unavailable")
-        values = {}
-        for line in output.splitlines():
-            key, sep, value = line.partition(" ")
-            if sep and key.lower() in ("hostname", "port", "hostkeyalias", "knownhostscommand"):
-                values[key.lower()] = value.strip()
+        values = _ssh_configuration_fields(host, ssh_opts, handoff_budget)
         if values.get("knownhostscommand", "none").lower() != "none":
             raise CcPeerError("User-owned KnownHostsCommand cannot be replaced in identity mode",
                               {"reason": "unsupported_ssh_identity_config", "retryAllowed": False})
@@ -5370,7 +5444,7 @@ def display_host(ssh_host: str, canonical_host: str) -> str:
     return f"{canonical_host} (via SSH {ssh_host})"
 
 
-def tailscale_ssh_options(ssh_host: str, canonical_host: str) -> list[str]:
+def tailscale_ssh_options(ssh_host: str, canonical_host: str, *, preserve_alias: bool = True) -> list[str]:
     """Route an SSH alias to its verified MagicDNS name without losing config.
 
     Keeping ssh_host as the command destination preserves matching `Host` and
@@ -5383,10 +5457,10 @@ def tailscale_ssh_options(ssh_host: str, canonical_host: str) -> list[str]:
     _, _, magicdns_name = canonical_host.rpartition("@")
     original_name = (original_name or ssh_host).strip("[]")
     magicdns_name = (magicdns_name or canonical_host).strip("[]")
-    return [
-        "-o", f"HostName={magicdns_name}",
-        "-o", f"HostKeyAlias={original_name}",
-    ]
+    options = ["-o", f"HostName={magicdns_name}"]
+    if preserve_alias:
+        options.extend(["-o", f"HostKeyAlias={original_name}"])
+    return options
 
 
 # --------------------------------------------------------------------------
@@ -6540,10 +6614,10 @@ class LocalTransport:
 
 
 class SshTransport:
-    def __init__(self, requested_host: str, args: argparse.Namespace, status: dict):
+    def __init__(self, requested_host: str, args: argparse.Namespace, status: dict, *, handoff_budget=None):
         self.requested_host = requested_host
-        self.host = resolve_ssh_destination(requested_host, status)
-        self.ssh_opts = tailscale_ssh_options(requested_host, self.host) + args.ssh_opt
+        self.host, self.ssh_opts = ssh_destination_options(
+            requested_host, args.ssh_opt, status, handoff_budget=handoff_budget)
         self.expected_host_key = getattr(args, "require_ssh_host_key", None)
         self.identity_requested = bool(self.expected_host_key is not None or getattr(args, "ssh_identity", False))
 
@@ -8918,8 +8992,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         for requested_host in args.host:
             host = requested_host
             try:
-                host = resolve_ssh_destination(requested_host, tailnet_status)
-                ssh_opts = tailscale_ssh_options(requested_host, host) + args.ssh_opt
+                host, ssh_opts = ssh_destination_options(requested_host, args.ssh_opt, tailnet_status)
                 shown_host = display_host(requested_host, host)
                 ssh_info = ssh_user_metadata(requested_host, ssh_opts)
                 there = remote_installed_version(requested_host, ssh_opts, ssh_info)
@@ -12010,19 +12083,22 @@ def cmd_handoff_remote_send(args, cutoff, total):
     routing = handoff_routing_metadata(metadata.get("routing", {}))
     check_message(wrapped, remote=True)
     expected_chars = len(peer_delivery_message(wrapped, adapter.name, None))
-    transport = SshTransport(plain.host[0], plain, metadata["tailnet"])
     context = {"schemaVersion": 1, "phase": "probe", "requestId": str(uuid.uuid4()),
                "agent": adapter.name, "target": codex_thread(plain.to) if adapter.name == "codex" else plain.to,
                "home": plain.codex_home if adapter.name == "codex" else None,
                "generation": plain.target_generation if adapter.name == "claude" else None,
                "nativeContext": None, "anchor": None, "remainingCutoffMs": None, "remainingTotalMs": None}
     probe_argv = handoff_remote_argv(plain, context, wrapped, cutoff, total)
+    transport = None
     try:
+        transport = SshTransport(plain.host[0], plain, metadata["tailnet"], handoff_budget=(cutoff, total))
         response = transport.execute(probe_argv, handoff_budget=(cutoff, total), handoff_context=context)
     except CcPeerError as exc:
         if exc.details.get("interrupted"):
             emit(args.json, {"ok": False, "reason": "sender_preflight_stopped", "retryAllowed": False}, "Handoff stopped before submission.", command="send")
             return 130
+        if transport is None:
+            raise
         raise handoff_error("remote_preflight_unavailable") from exc
     proof = response["handoffNative"]
     native = proof["native"]

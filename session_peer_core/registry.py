@@ -102,10 +102,10 @@ class LocalTransport:
 
 
 class SshTransport:
-    def __init__(self, requested_host: str, args: argparse.Namespace, status: dict):
+    def __init__(self, requested_host: str, args: argparse.Namespace, status: dict, *, handoff_budget=None):
         self.requested_host = requested_host
-        self.host = resolve_ssh_destination(requested_host, status)
-        self.ssh_opts = tailscale_ssh_options(requested_host, self.host) + args.ssh_opt
+        self.host, self.ssh_opts = ssh_destination_options(
+            requested_host, args.ssh_opt, status, handoff_budget=handoff_budget)
         self.expected_host_key = getattr(args, "require_ssh_host_key", None)
         self.identity_requested = bool(self.expected_host_key is not None or getattr(args, "ssh_identity", False))
 

@@ -523,14 +523,21 @@ For multi-host commands the fact remains scoped to the one invoking CLI and is
 copied into each result object; destination `remoteVersion` fields keep
 their separate meaning. Remote subprocesses do not perform their own refresh.
 
-When local `tailscale status --json` identifies a `--host` by device hostname,
-short MagicDNS name, full MagicDNS name, or Tailscale IP, session-peer verifies and
-reports the current MagicDNS FQDN as `host`. SSH still receives the supplied value
-as its destination alias, reported separately as `sshHost` when different, while a
-`HostName` override routes the connection to that FQDN and `HostKeyAlias` retains
-the existing host-key lookup. This preserves matching `Host`, `User`, `Port`, and
-`IdentityFile` settings. A known peer reported offline fails before SSH. Hosts
-absent from the tailnet map remain normal SSH destinations.
+When MagicDNS is enabled, session-peer uses the short or full DNS name and
+assigned Tailscale IPs from `tailscale status --json` as routing hints. A device's
+self-reported name cannot select a destination. Explicit SSH options take
+precedence. For a map match, session-peer checks the effective OpenSSH
+configuration with `ssh -G` before applying automatic routing. Equivalent IPv6 spellings use the same lookup. A different configured `HostName`
+or an explicit or configured proxy route keeps the original SSH destination.
+An existing `HostKeyAlias` retains its configured value.
+
+The configuration probe runs under a deadline. If the probe fails, ordinary commands keep the supplied SSH destination and options. When automatic routing requires this probe, a bounded handoff requires it to succeed.
+
+For automatic routing, `host` reports the current MagicDNS FQDN. SSH receives
+the supplied alias, reported separately as `sshHost` when different. If the
+selected peer is offline or the name is ambiguous, the command stops before
+connecting. An explicit `ProxyJump` setting, including `none`, retains the original SSH alias.
+An explicit reply hostname is preserved. When its login user is omitted, the local username is added.
 
 Host identity does not supply a login account: `known_hosts`, Tailscale peers,
 and MagicDNS names identify a machine, not its OS users. Specify the account as
@@ -1092,10 +1099,9 @@ not as the user typing approval.
   describe a return route. Forward SSH success does not prove reverse SSH
   access; use the opt-in doctor check. The address grants no access and
   session-peer does not correlate or wait for a reply.
-- **Tailscale status is a local routing hint.** A known online peer is addressed
-  by its current MagicDNS name and a known offline peer is rejected before SSH.
-  An unknown destination remains ordinary SSH; session-peer does not claim that
-  every SSH host belongs to the tailnet.
+- **Tailscale status is a local routing hint.** Explicit destinations in SSH
+  options and configuration take priority. Only automatic routes use the map's
+  online and name matching checks.
 - **No discovery across a bastion.** `--host` is a single SSH hop; chain it yourself with an SSH config `ProxyJump`.
 - **Destination user and execution permissions matter.** Claude inboxes and
   Codex state/queues belong to the destination account. Use the correct account

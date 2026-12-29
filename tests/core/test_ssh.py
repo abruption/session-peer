@@ -751,6 +751,158 @@ class TailscaleDestination(unittest.TestCase):
             "Peer": {peer["ID"]: peer for peer in peers},
         }
 
+    def test_only_assigned_names_and_ips_participate_in_routing(self):
+        for online in (True, False):
+            peer = {**self.ONLINE, "HostName": "workspace", "Online": online}
+            status = self.status(peer)
+            with self.subTest(online=online), mock.patch.object(session_peer.subprocess, "run") as run:
+                self.assertEqual(session_peer.ssh_destination_options("workspace", [], status),
+                                 ("workspace", []))
+                run.assert_not_called()
+        duplicate = {**self.OFFLINE, "HostName": self.ONLINE["HostName"]}
+        self.assertEqual(session_peer.resolve_ssh_destination(self.ONLINE["HostName"],
+                         self.status(self.ONLINE, duplicate)), self.ONLINE["DNSName"].rstrip("."))
+        synthetic = {**self.ONLINE, "TailscaleIPs": ["workspace", 42, None, "192.0.2.8", "2001:db8::a"]}
+        self.assertEqual(session_peer._node_names(synthetic), {
+            self.ONLINE["DNSName"].rstrip("."), self.ONLINE["DNSName"].split(".")[0],
+            "192.0.2.8", "2001:db8::a"})
+        for invalid in ("bad name", "bad..name", None, 45):
+            node = {**synthetic, "DNSName": invalid}
+            self.assertEqual(session_peer.resolve_ssh_destination("192.0.2.8", self.status(node)),
+                             "192.0.2.8")
+
+    def test_explicit_reply_host_keeps_its_alias(self):
+        sender = {"agent": "claude", "id": "worker", "target": "worker"}
+        with mock.patch.object(session_peer, "sender_agent", return_value=sender), \
+             mock.patch.object(session_peer, "tailscale_status") as status:
+            identity = session_peer.sender_identity("dev@workspace")
+            self.assertEqual(identity["host"], "dev@workspace")
+            with mock.patch.object(session_peer.getpass, "getuser", return_value="local-user"):
+                self.assertEqual(session_peer.sender_identity("workspace")["host"], "local-user@workspace")
+            status.assert_not_called()
+
+    def test_explicit_options_and_config_precede_map_decisions(self):
+        destination = "dev@workspace"
+        for online in (True, False):
+            status = self.status({**self.ONLINE, "DNSName": "workspace.example.", "Online": online})
+            for options in (["-oHostName=selected.example"], ["-o", "hOstName=selected.example"]):
+                with self.subTest(online=online, options=options), \
+                     mock.patch.object(session_peer.subprocess, "run") as run:
+                    self.assertEqual(session_peer.ssh_destination_options(destination, options, status),
+                                     (destination, options))
+                    run.assert_not_called()
+            for command in (["list"], ["send", "--to", "worker", "--no-from", "--no-reply-to",
+                                        "--message", "hi"], ["update", "--check"]):
+                output = io.StringIO()
+                config = subprocess.CompletedProcess([], 0, b"hostname selected.example\nport 2222\n")
+                reply = {"ok": True, "sessions": [], "target": {"name": "worker", "pid": 42}}
+                with self.subTest(online=online, command=command), \
+                     mock.patch.object(session_peer, "tailscale_status", return_value=status), \
+                     mock.patch.object(session_peer.subprocess, "run", return_value=config) as probe, \
+                     mock.patch.object(session_peer, "run_remote", return_value=reply) as remote, \
+                     mock.patch.object(session_peer, "remote_installed_version",
+                                       return_value=session_peer.__version__) as version, \
+                     contextlib.redirect_stdout(output):
+                    code = session_peer.main([*command, "--host", destination, "--json", "--ssh-opt=-p2222"])
+                    self.assertEqual(code, 0, output.getvalue())
+                    self.assertEqual(json.loads(output.getvalue())["host"], destination)
+                    probe.assert_called_once()
+                    self.assertEqual(probe.call_args.args[0], ["ssh", "-G", "-p2222", destination])
+                    if command[0] == "update":
+                        self.assertEqual(version.call_args.args[:2], (destination, ["-p2222"]))
+                    else:
+                        self.assertEqual(remote.call_args.args[0], destination)
+                        self.assertEqual(remote.call_args.args[2], ["-p2222"])
+
+    def test_preserve_explicit_and_configured_key_aliases(self):
+        status = self.status(self.ONLINE)
+        host = self.ONLINE["TailscaleIPs"][0]
+        canonical = self.ONLINE["DNSName"].rstrip(".")
+        for options, configured in ((["-oHostKeyAlias=lookup"], ""), ([], "hostkeyalias lookup\n")):
+            config = subprocess.CompletedProcess([], 0, f"hostname {host}\nport 22\n{configured}".encode())
+            with mock.patch.object(session_peer.subprocess, "run", return_value=config):
+                self.assertEqual(session_peer.ssh_destination_options(host, options, status),
+                                 (canonical, [*options, "-o", "HostName=" + canonical]))
+
+    def test_equivalent_host_spellings_use_the_same_lookup(self):
+        status = self.status({**self.ONLINE, "TailscaleIPs": ["2001:db8::a"]})
+        canonical = self.ONLINE["DNSName"].rstrip(".")
+        for host, configured in (
+            ("[2001:0db8:0:0:0:0:0:000a]", "2001:db8::a"),
+            (canonical + ".", canonical),
+        ):
+            config = subprocess.CompletedProcess([], 0, f"hostname {configured}\nport 22\n".encode())
+            with self.subTest(host=host), mock.patch.object(session_peer.subprocess, "run", return_value=config):
+                destination, options = session_peer.ssh_destination_options(host, [], status)
+                self.assertEqual(destination, canonical)
+                if host != canonical:
+                    self.assertIn("HostName=" + canonical, options)
+
+    def test_explicit_and_configured_alternate_routes_are_preserved(self):
+        host = self.OFFLINE["DNSName"].split(".")[0]
+        status = self.status(self.OFFLINE)
+        for options in (["-J", "bastion"], ["-oProxyJump=bastion"], ["-oProxyJump=none"]):
+            with self.subTest(options=options), mock.patch.object(session_peer.subprocess, "run") as run:
+                self.assertEqual(session_peer.ssh_destination_options(host, options, status),
+                                 (host, options))
+                run.assert_not_called()
+        for field in ("proxyjump bastion", "proxycommand user-configured"):
+            output = f"hostname {host}\nport 22\n{field}\n".encode()
+            config = subprocess.CompletedProcess([], 0, output)
+            with self.subTest(field=field), mock.patch.object(session_peer.subprocess, "run", return_value=config):
+                self.assertEqual(session_peer.ssh_destination_options(host, [], status), (host, []))
+
+    def test_uncertain_config_keeps_the_original_alias_and_handoff_budget(self):
+        host = self.ONLINE["DNSName"].split(".")[0]
+        status = self.status(self.ONLINE)
+        with mock.patch.object(session_peer.subprocess, "run") as run:
+            for result in (subprocess.CompletedProcess([], 1, b""),
+                           subprocess.CompletedProcess([], 0, b"port 22\n"),
+                           subprocess.TimeoutExpired("ssh", 3)):
+                run.reset_mock()
+                run.side_effect = [result]
+                self.assertEqual(session_peer.ssh_destination_options(host, [], status), (host, []))
+                run.assert_called_once_with(["ssh", "-G", host], capture_output=True,
+                                            timeout=session_peer.DETECT_TIMEOUT)
+            run.reset_mock()
+            with self.assertRaises(session_peer.CcPeerError):
+                session_peer.ssh_destination_options(host, ["-oBadOption=x"], status)
+            run.assert_not_called()
+            budget = (12, 18)
+            with mock.patch.object(session_peer, "ssh_handoff_configuration",
+                                   side_effect=session_peer.CcPeerError("unavailable")) as bounded:
+                with self.assertRaisesRegex(session_peer.CcPeerError, "unavailable"):
+                    session_peer.SshTransport(host, argparse.Namespace(ssh_opt=[]), status,
+                                              handoff_budget=budget)
+                bounded.assert_called_once_with(host, [], budget)
+                run.assert_not_called()
+            for data in (b"", b"hostname \n", b"port 22\n", b"hostname first\nhostname second\n"):
+                with mock.patch.object(session_peer, "ssh_handoff_configuration",
+                                       return_value=subprocess.CompletedProcess([], 0, data)):
+                    with self.assertRaises(session_peer.CcPeerError) as raised:
+                        session_peer.ssh_destination_options(host, [], status, handoff_budget=budget)
+                    self.assertEqual(raised.exception.details["reason"], "ssh_handoff_config_unavailable")
+                    self.assertFalse(raised.exception.details["spawned"])
+            with mock.patch.object(session_peer, "tailscale_status", return_value=None):
+                for unavailable in (None, {}):
+                    self.assertEqual(session_peer.ssh_destination_options(host, [], unavailable), (host, []))
+
+    def test_configuration_probe_handles_platform_without_sigkill(self):
+        host = self.ONLINE["DNSName"].split(".")[0]
+        status = self.status(self.ONLINE)
+        config = subprocess.CompletedProcess([], 0, f"hostname {host}\nport 22\n".encode())
+        with mock.patch.object(session_peer, "signal", argparse.Namespace()), \
+             mock.patch.object(session_peer, "ssh_handoff_configuration", return_value=config):
+            self.assertEqual(session_peer.ssh_destination_options(host, [], status, handoff_budget=(12, 18))[0],
+                             self.ONLINE["DNSName"].rstrip("."))
+        for returncode in (1, -9):
+            with self.subTest(returncode=returncode), \
+                 mock.patch.object(session_peer, "signal", argparse.Namespace()), \
+                 mock.patch.object(session_peer, "ssh_handoff_configuration",
+                                   return_value=subprocess.CompletedProcess([], returncode, config.stdout)):
+                with self.assertRaises(session_peer.CcPeerError):
+                    session_peer.ssh_destination_options(host, [], status, handoff_budget=(12, 18))
+
     def test_status_reads_running_json_despite_cli_warning(self):
         expected = self.status(self.ONLINE)
         completed = subprocess.CompletedProcess(
@@ -784,6 +936,8 @@ class TailscaleDestination(unittest.TestCase):
 
         output = io.StringIO()
         with mock.patch.object(session_peer, "tailscale_status", return_value=status), \
+             mock.patch.object(session_peer, "_ssh_configuration_fields",
+                               return_value={"hostname": "old-macbook", "port": "22"}) as config, \
              mock.patch.object(session_peer, "run_remote") as remote, \
              contextlib.redirect_stdout(output):
             code = session_peer.main([
@@ -793,6 +947,7 @@ class TailscaleDestination(unittest.TestCase):
         self.assertEqual(code, session_peer.EXIT_ERROR)
         self.assertIn("offline", json.loads(output.getvalue())["error"])
         remote.assert_not_called()
+        config.assert_called_once_with("old-macbook", [], None)
 
     def test_unknown_and_magicdns_disabled_destinations_remain_generic_ssh(self):
         status = self.status(self.ONLINE)
@@ -819,6 +974,8 @@ class TailscaleDestination(unittest.TestCase):
         response = {"ok": True, "target": {"pid": 1, "name": "worker"}}
         output = io.StringIO()
         with mock.patch.object(session_peer, "tailscale_status", return_value=self.status(self.ONLINE)), \
+             mock.patch.object(session_peer, "_ssh_configuration_fields",
+                               return_value={"hostname": "100.122.73.69", "port": "22"}) as config, \
              mock.patch.object(session_peer, "run_remote", return_value=response) as remote, \
              contextlib.redirect_stdout(output):
             code = session_peer.main([
@@ -838,10 +995,13 @@ class TailscaleDestination(unittest.TestCase):
         result = json.loads(output.getvalue())
         self.assertEqual(result["host"], expected)
         self.assertEqual(result["sshHost"], "alice@100.122.73.69")
+        config.assert_called_once_with("alice@100.122.73.69", [], None)
 
     def test_remote_list_and_update_check_use_the_same_verified_identity(self):
         expected = "macbook-pro-m4-pro.tailnet.ts.net"
         with mock.patch.object(session_peer, "tailscale_status", return_value=self.status(self.ONLINE)), \
+             mock.patch.object(session_peer, "_ssh_configuration_fields",
+                               return_value={"hostname": "100.122.73.69", "port": "22"}) as config, \
              mock.patch.object(session_peer, "run_remote", return_value={"sessions": []}) as remote, \
              mock.patch.object(session_peer, "remote_installed_version", return_value="0.6.0") as version:
             for command in (["list"], ["update", "--check"]):
@@ -864,6 +1024,10 @@ class TailscaleDestination(unittest.TestCase):
         self.assertEqual([call.args[0] for call in version.call_args_list],
                          ["100.122.73.69", "100.122.73.69"])
         self.assertEqual([call.args[1] for call in version.call_args_list], [route, route])
+        self.assertEqual(config.call_args_list, [
+            mock.call("100.122.73.69", [], None),
+            mock.call("100.122.73.69", [], None),
+        ])
 
     def test_magicdns_route_keeps_user_options_after_verified_overrides(self):
         self.assertEqual(

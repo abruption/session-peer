@@ -474,6 +474,30 @@ class HandoffRemote(unittest.TestCase):
         self.assertTrue(response["submitted"])
         self.assertEqual(stages, ["probe", "effect"])
 
+    def test_handoff_checks_the_original_route_before_intent_and_propagates_interrupt(self):
+        args = peer.build_parser().parse_args(["send", "--host=operator@fixture", "--to=4242",
+            "--message=" + self.body, "--request-ack", "--no-from", "--no-reply-to", "--json"])
+        status = {"CurrentTailnet": {"MagicDNSEnabled": True},
+                  "Peer": {"one": {"DNSName": "fixture.example.", "Online": False}}}
+        metadata = {"to": "4242", "host": args.host, "codexHome": None,
+                    "body": self.body, "tailnet": status, "address": None}
+        with mock.patch.object(peer, "handoff_sender_preflight", return_value=metadata), \
+             mock.patch.object(peer, "handoff_root", return_value=self.fixture.ledger.root), \
+             mock.patch.object(peer, "ssh_handoff_configuration") as config, \
+             mock.patch.object(peer.SshTransport, "execute") as remote:
+            config.return_value = mock.Mock(returncode=0, stdout=b"hostname fixture\nport 22\n")
+            with self.assertRaisesRegex(peer.CcPeerError, "offline"):
+                peer.cmd_handoff_send(args)
+            self.assertEqual(config.call_args.args[:2], ("operator@fixture", []))
+            cutoff, total = config.call_args.args[2]
+            self.assertEqual(total - cutoff, 5)
+            config.side_effect = peer.CcPeerError("interrupted", {"interrupted": True})
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(peer.cmd_handoff_send(args), 130)
+            self.assertEqual(json.loads(output.getvalue())["reason"], "sender_preflight_stopped")
+            remote.assert_not_called()
+            self.assertFalse(json.loads((self.fixture.ledger.root / "ledger.json").read_text())["records"])
+
     def test_sender_metadata_failure_is_before_ledger_or_remote_effect(self):
         args = peer.build_parser().parse_args(["send", "--host=operator@fixture", "--to=4242",
                     "--message=" + self.body, "--request-ack", "--no-from", "--no-reply-to", "--no-update-notice", "--json"])

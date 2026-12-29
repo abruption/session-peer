@@ -29,7 +29,9 @@ def check_ssh_argument(value: str, flag: str) -> None:
         raise CcPeerError("--host must be one [USER@]HOST without whitespace or shell syntax")
 
 
-def check_ssh_options(options: list[str]) -> None:
+def check_ssh_options(options: list[str]) -> set[str]:
+    """Validate the option vector and report the explicitly selected settings."""
+    supplied = set()
     index = 0
     while index < len(options):
         token = options[index]
@@ -57,6 +59,7 @@ def check_ssh_options(options: list[str]) -> None:
                 raise CcPeerError("unsupported --ssh-opt setting; use an allowed KEY=value")
         else:
             key = {"-p": "port", "-l": "user", "-i": "identityfile", "-J": "proxyjump"}[flag]
+        supplied.add(key)
         if key in ("hostname", "hostkeyalias", "user"):
             check_ssh_argument(value, "--host")
         if key == "proxyjump":
@@ -70,6 +73,40 @@ def check_ssh_options(options: list[str]) -> None:
             raise CcPeerError("invalid boolean --ssh-opt value")
         if key == "stricthostkeychecking" and value.lower() not in ("yes", "ask", "accept-new"):
             raise CcPeerError("invalid StrictHostKeyChecking value")
+    return supplied
+
+
+def ssh_destination_options(destination: str, options: list[str], status: dict | None, *, handoff_budget=None):
+    """Use MagicDNS hints only when OpenSSH has no other destination selected."""
+    check_ssh_argument(destination, "--host")
+    supplied = check_ssh_options(options)
+    if supplied & {"hostname", "proxyjump"}:
+        return destination, list(options)
+    if status is None:
+        status = tailscale_status() or {}
+    host = destination.rpartition("@")[2]
+    if _tailnet_matches(host, status):
+        # Use the original alias, user options and selected configuration before
+        # applying any map-based override or rejecting an offline/ambiguous name.
+        try:
+            fields = _ssh_configuration_fields(destination, options, handoff_budget)
+            if not fields.get("hostname"):
+                raise ValueError("missing hostname")
+        except (OSError, subprocess.SubprocessError, ValueError):
+            if handoff_budget is not None:
+                raise CcPeerError("Cannot inspect SSH handoff destination",
+                                  {"reason": "ssh_handoff_config_unavailable", "retryAllowed": False,
+                                   "spawned": False}) from None
+            return destination, list(options)
+        if (_ssh_host_lookup_name(fields["hostname"]) != _ssh_host_lookup_name(host)
+                or any(fields.get(key, "").lower() not in ("", "none")
+                       for key in ("proxyjump", "proxycommand"))):
+            return destination, list(options)
+        if "hostkeyalias" in fields:
+            supplied.add("hostkeyalias")
+    canonical = resolve_ssh_destination(destination, status)
+    generated = tailscale_ssh_options(destination, canonical, preserve_alias="hostkeyalias" not in supplied)
+    return canonical, options + generated
 
 
 SSH_METADATA_FIELDS = ("sshUser", "sshUserSource", "sshIdentity")

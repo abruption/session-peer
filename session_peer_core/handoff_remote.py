@@ -290,19 +290,22 @@ def cmd_handoff_remote_send(args, cutoff, total):
     routing = handoff_routing_metadata(metadata.get("routing", {}))
     check_message(wrapped, remote=True)
     expected_chars = len(peer_delivery_message(wrapped, adapter.name, None))
-    transport = SshTransport(plain.host[0], plain, metadata["tailnet"])
     context = {"schemaVersion": 1, "phase": "probe", "requestId": str(uuid.uuid4()),
                "agent": adapter.name, "target": codex_thread(plain.to) if adapter.name == "codex" else plain.to,
                "home": plain.codex_home if adapter.name == "codex" else None,
                "generation": plain.target_generation if adapter.name == "claude" else None,
                "nativeContext": None, "anchor": None, "remainingCutoffMs": None, "remainingTotalMs": None}
     probe_argv = handoff_remote_argv(plain, context, wrapped, cutoff, total)
+    transport = None
     try:
+        transport = SshTransport(plain.host[0], plain, metadata["tailnet"], handoff_budget=(cutoff, total))
         response = transport.execute(probe_argv, handoff_budget=(cutoff, total), handoff_context=context)
     except CcPeerError as exc:
         if exc.details.get("interrupted"):
             emit(args.json, {"ok": False, "reason": "sender_preflight_stopped", "retryAllowed": False}, "Handoff stopped before submission.", command="send")
             return 130
+        if transport is None:
+            raise
         raise handoff_error("remote_preflight_unavailable") from exc
     proof = response["handoffNative"]
     native = proof["native"]

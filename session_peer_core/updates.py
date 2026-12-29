@@ -571,8 +571,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         for requested_host in args.host:
             host = requested_host
             try:
-                host = resolve_ssh_destination(requested_host, tailnet_status)
-                ssh_opts = tailscale_ssh_options(requested_host, host) + args.ssh_opt
+                host, ssh_opts = ssh_destination_options(requested_host, args.ssh_opt, tailnet_status)
                 shown_host = display_host(requested_host, host)
                 ssh_info = ssh_user_metadata(requested_host, ssh_opts)
                 there = remote_installed_version(requested_host, ssh_opts, ssh_info)
