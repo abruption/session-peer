@@ -311,8 +311,10 @@ session-peer device status --state /private/client-state --peer RECEIVER-FINGERP
 
 ```sh
 session-peer device peers --state /private/device-state
-session-peer device revoke --state /private/device-state --peer CLIENT-FINGERPRINT
+session-peer device revoke --state /private/device-state --peer DEVICE-ID
 ```
+
+`device peers`에 표시된 기기 ID를 사용하세요. 현재 인증서 지문이나 해당 기기에 등록된 이전 지문도 사용할 수 있습니다. 같은 요청을 반복해도 `revoked` 필드에는 저장된 기기 ID가 표시됩니다. 알 수 없거나 모호한 값은 0이 아닌 종료 코드를 반환합니다. `device peers`를 다시 실행해 상태가 `revoked`인지 확인하세요.
 
 철회는 새로운 승인 작업을 방지하고 추적된 채널을 닫습니다. 이미 수락된 네이티브 호출은 완료될 수 있으며, 해당 ID를 조정하십시오. 수신자 재시작 시 신원, 페어링 및 저널이 보존됩니다. 릴레이 재시작 시 연결이 끊어지며, 엔드포인트가 다시 연결되어 새로운 입장을 획득합니다. 새 제출 전에 준비 상태 프로브가 성공해야 합니다. 릴레이 티켓은 수명이 짧고 일회용이며, 연결 및 프레임은 제한되어 있습니다. 릴레이에는 일반 텍스트/오프라인 네이티브 요청 큐가 없습니다.
 

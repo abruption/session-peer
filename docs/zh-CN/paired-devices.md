@@ -360,8 +360,10 @@ session-peer device status --state /private/client-state --peer RECEIVER-FINGERP
 
 ```sh
 session-peer device peers --state /private/device-state
-session-peer device revoke --state /private/device-state --peer CLIENT-FINGERPRINT
+session-peer device revoke --state /private/device-state --peer DEVICE-ID
 ```
+
+请使用 `device peers` 中的设备 ID。也可以使用当前证书的指纹或该设备已记录的旧指纹。即使重复执行，`revoked` 字段也会返回保存的设备 ID。未知或有歧义的值会导致非零退出状态。再次运行 `device peers`，确认状态为 `revoked`。
 
 吊销可防止新的授权工作并关闭受跟踪的通道。已被接受的原生调用可能会完成；
 请按其 ID 核对结果。接收端重启会保留身份、配对和日志。中继重启会断开连接；

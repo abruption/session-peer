@@ -280,7 +280,7 @@ def peer_approve(peer_store, request):
     encoded = _canonical(response)
     peer_store.db.execute('BEGIN IMMEDIATE')
     try:
-        peer_store.revoke(request['oldPrincipal'])
+        peer_store._revoke_principal_locked(request['oldPrincipal'])
         peer_store.register_key(request['newPrincipal'], request['certificate'], 0)
         peer_store.db.execute('INSERT INTO peers VALUES(?,?,?,?,?,?)',
             (request['newPrincipal'], request['certificate'], 'paired', 0,

@@ -311,8 +311,10 @@ session-peer device status --state /private/client-state --peer RECEIVER-FINGERP
 
 ```sh
 session-peer device peers --state /private/device-state
-session-peer device revoke --state /private/device-state --peer CLIENT-FINGERPRINT
+session-peer device revoke --state /private/device-state --peer DEVICE-ID
 ```
+
+`device peers` に表示されるデバイス ID を使います。現在の証明書のフィンガープリントや、そのデバイスに記録された以前のフィンガープリントも使えます。繰り返し実行しても `revoked` フィールドには保存されたデバイス ID が表示されます。不明または一意に特定できない値の場合は非ゼロで終了します。`device peers` を再実行し、状態が `revoked` であることを確認します。
 
 失効は新しい承認済み作業を防止し、追跡されているチャネルを閉じます。すでに受け入れられたネイティブ呼び出しは完了する可能性があるため、その ID を照合してください。レシーバーの再起動では、アイデンティティ、ペアリング、およびジャーナルが保持されます。リレーの再起動では接続が切断されます。エンドポイントは再接続し、新しいアドミッションを取得します。新しい送信の前に準備完了プローブが成功する必要があります。リレーチケットは短命で使い捨てです。接続とフレームは制限されています。リレー上には平文/オフラインのネイティブリクエストのキューは存在しません。
 

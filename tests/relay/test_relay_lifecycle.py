@@ -1,12 +1,17 @@
 """Identity lifecycle tests against real TLS and a deterministic native socket."""
+import asyncio
 import json
+import sqlite3
+import subprocess
+import sys
 import unittest
 import uuid
 from unittest import mock
 
 from tests.relay import test_native_relay as native_tests
 from session_peer_relay.app import exchange, open_channel, request
-from session_peer_relay.rotation import local_prepare, remote_prepare, rotate
+from session_peer_relay.identity import fingerprint
+from session_peer_relay.rotation import local_prepare, remote_commit, remote_prepare, rotate
 from session_peer_relay.store import Store, Rejected
 
 
@@ -113,6 +118,119 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.host.revoke(self.client.device)
         with self.assertRaises(Rejected):
             await self.call('list')
+
+    async def revoke_cli(self, selector, expected_code=0):
+        completed = await asyncio.to_thread(
+            subprocess.run, [sys.executable, '-m', 'session_peer', 'device', 'revoke',
+                             '--state', str(self.host.root), '--peer', selector],
+            capture_output=True, text=True, timeout=15)
+        self.assertEqual(completed.returncode, expected_code, completed.stderr)
+        return json.loads(completed.stdout)
+
+    async def test_revoke_current_key_closes_open_channel_and_reports_device_id(self):
+        principal = self.client.device
+        self.assertTrue((await rotate(self.client, str(uuid.uuid4()), 'direct', None))['ok'])
+        key = self.client.key_id
+        self.assertNotEqual(key, principal)
+        channel = await open_channel(self.client, self.host.cert, self.invite['routes'], 'direct')
+        try:
+            await channel.send(request(self.client, self.host.device, 'probe'))
+            self.assertTrue((await channel.recv())['ok'])
+            result = await self.revoke_cli(key)
+            self.assertTrue(result['ok'])
+            self.assertEqual(result['revoked'], principal)
+            self.assertEqual(self.host.peer(principal)['status'], 'revoked')
+            keys = self.host.db.execute(
+                'SELECT fingerprint,status FROM peer_keys WHERE principal=?', (principal,))
+            self.assertEqual(dict(keys), {key: 'revoked', principal: 'revoked'})
+            self.assertEqual(await asyncio.wait_for(channel.raw.recv(), 5), b'')
+            for selector in (key, principal):
+                result = await self.revoke_cli(selector)
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['revoked'], principal)
+        finally:
+            await channel.close()
+        with self.assertRaises(Rejected):
+            await self.call('list')
+
+    async def test_revoke_expired_retired_fingerprint(self):
+        self.assertTrue((await rotate(self.client, str(uuid.uuid4()), 'direct', None))['ok'])
+        previous = self.client.key_id
+        self.assertTrue((await rotate(self.client, str(uuid.uuid4()), 'direct', None))['ok'])
+        self.host.db.execute('UPDATE peer_keys SET expires=0 WHERE status="retired"')
+        self.assertNotIn(previous, (self.client.device, self.client.key_id))
+        self.assertEqual(self.host.revoke(previous), self.client.device)
+        self.assertEqual(self.host.key_status(self.client.key_id), 'revoked')
+
+    async def test_unknown_and_ambiguous_revocations_leave_pairing_intact(self):
+        for value in ('not-a-device', 'b' * 64):
+            result = await self.revoke_cli(value, 1)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['reason'], 'unknown_peer')
+            self.assertNotIn('revoked', result)
+        self.host.db.execute('UPDATE peer_keys SET principal=? WHERE fingerprint=?',
+                             ('a' * 64, self.client.key_id))
+        with self.assertRaisesRegex(Rejected, 'ambiguous_peer'):
+            self.host.revoke(self.client.device)
+        self.assertEqual((await self.revoke_cli(self.client.device, 1))['reason'], 'ambiguous_peer')
+        self.assertEqual(self.host.peer(self.client.device)['status'], 'paired')
+        self.assertEqual(self.host.key_status(self.client.key_id), 'active')
+
+    async def test_revocation_rolls_back_both_updates_on_failure(self):
+        self.host.db.execute("""CREATE TEMP TRIGGER interrupt_update BEFORE UPDATE ON peer_keys
+                                BEGIN SELECT RAISE(ABORT, 'test failure'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, 'test failure'):
+            self.host.revoke(self.client.device)
+        self.assertFalse(self.host.db.in_transaction)
+        self.assertEqual(self.host.peer(self.client.device)['status'], 'paired')
+        self.assertEqual(self.host.key_status(self.client.key_id), 'active')
+
+    async def test_rotation_commit_rechecks_membership_under_write_lock(self):
+        ident = str(uuid.uuid4())
+        proposal = local_prepare(self.client, ident)['proposal']
+        self.assertEqual((await self.call('rotation.prepare', proposal))['rotation'], 'prepared')
+        pending = fingerprint(proposal['certificate'])
+        with self.assertRaisesRegex(Rejected, 'unknown_peer'):
+            self.host.revoke(pending)
+        self.assertEqual(self.host.peer(self.client.device)['status'], 'paired')
+        self.host.revoke(self.client.device)
+        with self.assertRaisesRegex(Rejected, 'unpaired_device'):
+            remote_commit(self.host, self.client.device, pending, ident)
+        self.assertEqual(self.host.key_status(pending), 'revoked')
+
+    async def test_revocation_does_not_end_the_callers_transaction(self):
+        self.host.db.execute('BEGIN IMMEDIATE')
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                self.host.revoke(self.client.device)
+            self.assertTrue(self.host.db.in_transaction)
+            self.assertEqual(self.host.peer(self.client.device)['status'], 'paired')
+            self.assertEqual(self.host.key_status(self.client.key_id), 'active')
+        finally:
+            self.host.db.execute('ROLLBACK')
+
+    async def test_rotation_commit_rolls_back_if_key_activation_does_not_complete(self):
+        ident = str(uuid.uuid4())
+        proposal = local_prepare(self.client, ident)['proposal']
+        self.assertEqual((await self.call('rotation.prepare', proposal))['rotation'], 'prepared')
+        previous = self.client.key_id
+        pending = fingerprint(proposal['certificate'])
+        original_cert = self.host.peer(self.client.device)['certificate']
+        self.host.db.execute("""CREATE TEMP TRIGGER test_activation_failure BEFORE UPDATE ON peer_keys
+                                WHEN OLD.status = 'pending' AND NEW.status = 'active'
+                                BEGIN SELECT RAISE(IGNORE); END""")
+        try:
+            with self.assertRaisesRegex(Rejected, 'rotation_generation_conflict'):
+                remote_commit(self.host, self.client.device, pending, ident)
+            self.assertFalse(self.host.db.in_transaction)
+            self.assertEqual(self.host.key_status(previous), 'active')
+            self.assertEqual(self.host.key_status(pending), 'pending')
+            self.assertEqual(self.host.peer(self.client.device)['certificate'], original_cert)
+            row = self.host.db.execute('SELECT status FROM rotations WHERE peer=? AND id=?',
+                                       (self.client.device, ident)).fetchone()
+            self.assertEqual(row[0], 'prepared')
+        finally:
+            self.host.db.execute('DROP TRIGGER test_activation_failure')
 
     async def test_exclusive_state_lock_refuses_active_clients(self):
         with self.assertRaisesRegex(Rejected, 'device_state_busy'):

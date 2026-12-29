@@ -481,8 +481,10 @@ plan capacity and retention without discarding unresolved outcomes.
 
 ```sh
 session-peer device peers --state /private/device-state
-session-peer device revoke --state /private/device-state --peer CLIENT-FINGERPRINT
+session-peer device revoke --state /private/device-state --peer DEVICE-ID
 ```
+
+Use the device ID shown by `device peers`. The current certificate fingerprint or a previous fingerprint recorded for the device also works. The `revoked` field reports the stored device ID, including on a repeated request. An unknown or ambiguous value returns a nonzero exit code. Run `device peers` again to confirm the device status is `revoked`.
 
 Revocation prevents new authorized work and closes tracked channels. A native call
 already accepted may finish; reconcile its ID. Receiver restart preserves identity,

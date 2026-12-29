@@ -97,9 +97,15 @@ def remote_commit(store, peer, key, ident):
         if key != fingerprint(proposal['certificate']):
             raise Rejected('new_key_proof_required')
         if row[1] == 'prepared':
+            # A removal can commit after dispatch and before this write transaction.
+            store.authorize(peer, 'rotation.commit')
             # Old keys are recovery-only for ten minutes; no send/list authority.
             store.db.execute('UPDATE peer_keys SET status="retired",expires=? WHERE principal=? AND status="active"', (time.time()+600, peer))
-            store.db.execute('UPDATE peer_keys SET status="active",expires=0 WHERE fingerprint=?', (key,))
+            activated = store.db.execute(
+                'UPDATE peer_keys SET status="active",expires=0 '
+                'WHERE fingerprint=? AND principal=? AND status="pending"', (key, peer))
+            if activated.rowcount != 1:
+                raise Rejected('rotation_generation_conflict')
             store.db.execute('UPDATE peers SET cert=? WHERE id=?', (proposal['certificate'], peer))
             store.db.execute('UPDATE rotations SET status="committed" WHERE peer=? AND id=?', (peer, ident))
         result = remote_status(store, peer, ident)

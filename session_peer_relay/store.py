@@ -661,8 +661,33 @@ class Store:
             raise
 
     def revoke(self, peer):
-        self.db.execute('UPDATE peers SET status="revoked" WHERE id=?', (peer,))
-        self.db.execute('UPDATE peer_keys SET status="revoked" WHERE principal=?', (peer,))
+        """Resolve one administrative selector and retire its entire key history."""
+        self.db.execute('BEGIN IMMEDIATE')
+        try:
+            # Include retired and revoked keys so repeated requests are idempotent.
+            matches = self.db.execute(
+                'SELECT id FROM peers WHERE id=? UNION '
+                'SELECT principal FROM peer_keys WHERE fingerprint=? '
+                'AND status IN ("active","retired","revoked")', (peer, peer)).fetchall()
+            if not matches:
+                raise Rejected('unknown_peer')
+            if len(matches) != 1:
+                raise Rejected('ambiguous_peer')
+            principal = matches[0][0]
+            self._revoke_principal_locked(principal)
+            self.db.execute('COMMIT')
+            return principal
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute('ROLLBACK')
+            raise
+
+    def _revoke_principal_locked(self, principal):
+        """Revoke an exact peer ID under the caller's write transaction."""
+        updated = self.db.execute('UPDATE peers SET status="revoked" WHERE id=?', (principal,))
+        if updated.rowcount != 1:
+            raise Rejected('unknown_peer')
+        self.db.execute('UPDATE peer_keys SET status="revoked" WHERE principal=?', (principal,))
 
     def authorize(self, peer, op):
         row = self.peer(peer)

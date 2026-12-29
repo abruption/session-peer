@@ -259,8 +259,7 @@ async def manage(kind, args):
             return {'ok': True, 'device': store.device, 'peers': [
                 {'device': row[0], 'status': row[1]} for row in store.db.execute('SELECT id,status FROM peers ORDER BY id')]}
         if args.action == 'revoke':
-            store.revoke(args.peer)
-            return {'ok': True, 'revoked': args.peer}
+            return {'ok': True, 'revoked': store.revoke(args.peer)}
         if args.action == 'offer':
             from .pairing_ui import create_offer
             return create_offer(store, args)
