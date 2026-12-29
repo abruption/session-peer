@@ -1,5 +1,9 @@
 # Releasing session-peer
 
+## v1.8.1 preparation
+
+The [candidate notes](docs/releases/v1.8.1.md) cover security maintenance. Verify the candidate tree, protected-main checks and local macOS evidence before signed release preparation.
+
 ## v1.8.0 preparation
 
 The [candidate notes](docs/releases/v1.8.0.md) cover paired-receiver discovery, messaging and handoff fixes, and CI maintenance. Verify the exact protected main commit and local macOS results before building signed assets.
